@@ -204,3 +204,21 @@ def test_fsdp2_forward_ad_grads_match_single_process():
         mp.spawn(_fsdp_worker, args=(2, os.path.join(tmp, "init"), out), nprocs=2, join=True)
         worst = float(open(out).read())
     assert math.isfinite(worst) and worst < 1e-5, worst
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="TVM kernels need CUDA")
+def test_tvm_routes_single_token_sequences_to_explicit():
+    from flowmap_core import jvp_attention
+
+    q = torch.randn(1, 2, 1, 64, device="cuda", dtype=torch.bfloat16)
+    assert not jvp_attention.supported(q) and jvp_attention.supported(q.expand(1, 2, 2, 64).contiguous())
+    attention.set_jvp_attention_backend("tvm")
+    try:
+        leaves = [torch.randn(1, 2, 1, 64, device="cuda", dtype=torch.bfloat16, requires_grad=True) for _ in range(3)]
+        with fw.dual_level():
+            o = attention.scaled_dot_product_attention(*[fw.make_dual(x, torch.randn_like(x)) for x in leaves])
+            op, ot = fw.unpack_dual(o)
+        dq, dk, _ = torch.autograd.grad(op.float().sum() + ot.float().sum(), leaves)
+    finally:
+        attention.set_jvp_attention_backend("explicit")
+    assert float(dq.abs().max()) == 0.0 and float(dk.abs().max()) == 0.0  # one key: q and k get no gradient

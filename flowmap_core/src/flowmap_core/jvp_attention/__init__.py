@@ -31,9 +31,16 @@ def _kernels():
     return jvp_forward, primal_backward, tangent_backward
 
 
-def supported(q, attn_mask=None):
-    """Whether the fused kernels handle this call (else use the explicit path)."""
+def supported(q, attn_mask=None, k=None):
+    """Whether the fused kernels handle this call (else use the explicit path).
+
+    Single-token sequences go to the explicit path: with one query or one key the TVM backward returned dq/dk of
+    ~1e25 (relative to an fp64 reference; the exact value is 0, a single key takes all the weight) on H100 / Triton
+    3.6, while every length from 2 to 2,893 matched the explicit path's bf16 error (faster-wams
+    notes/flux-flowmap-lsd.md: FLUX's one-token state stream). Explicit attention at L = 1 costs nothing."""
+    s_kv = q.shape[-2] if k is None else k.shape[-2]
     return (q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and q.shape[-1] <= 128
+            and q.shape[-2] >= 2 and s_kv >= 2
             and (attn_mask is None or attn_mask.dtype == torch.bool))
 
 

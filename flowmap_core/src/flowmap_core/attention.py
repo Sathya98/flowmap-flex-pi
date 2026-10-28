@@ -50,7 +50,7 @@ def scaled_dot_product_attention(q, k, v, attn_mask=None):
         return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
     if _jvp_backend == "tvm":
         from . import jvp_attention
-        if jvp_attention.supported(q, attn_mask):
+        if jvp_attention.supported(q, attn_mask, k):
             return jvp_attention.dual_attention(q, k, v, attn_mask=attn_mask)
     if _explicit_head_chunk and q.shape[-3] > _explicit_head_chunk:
         return _explicit_attention_chunked(q, k, v, attn_mask, _explicit_head_chunk)
