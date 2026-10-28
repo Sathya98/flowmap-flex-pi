@@ -108,6 +108,12 @@ The Lagrangian objectives need `∂_t v`, which is reverse-over-forward. What it
     Masks are split into mask-free row groups.
   - **TVM needs 192 KB of shared memory at head dim 128 and does not compile on A100 (163 KB): H100 only.** Its
     smaller tile configs are disabled upstream as wrong for L % 128 ≠ 0.
+  - **TVM is wrong for single-token sequences** (one query or one key): dq/dk ≈ 1e25 against an fp64 reference,
+    whose exact value is 0. Every length from 2 to 2,893 matched explicit's bf16 error. FLUX's one-token state
+    stream exposed it (first gate: gradient cosine 0.38). `jvp_attention.supported` now sends lengths below 2 to
+    explicit.
+  - **Gate every new model** with the full-gradient cosine against explicit (§8.7). Kernel tests at one shape do
+    not cover a model's other attention calls.
 - **LayerNorm → `ForwardADLayerNorm`.** The native LayerNorm JVP returned an FP32 tangent with a BF16 primal, which
   crashed FlexPi's job 26868647.
 - **RMSNorm and RoPE** are plain elementwise math: fine as they are. FLUX's upcast to float32 even for float64
