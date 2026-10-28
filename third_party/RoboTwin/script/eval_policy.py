@@ -69,6 +69,10 @@ def get_embodiment_config(robot_file):
 EVAL_VIDEO_KEEP = int(os.environ.get("EVAL_VIDEO_KEEP", "2"))      # per outcome, per task run
 EVAL_VIDEO_FPS = int(os.environ.get("EVAL_VIDEO_FPS", "25"))       # executed actions per second of video
 EVAL_VIDEO_STRIDE = max(1, int(os.environ.get("EVAL_VIDEO_STRIDE", "4")))  # one frame every N actions (as envs/_base_task.py)
+# Video metrics of the model's predictions (policy servers that offer op "score", e.g. FLUX 3 Action): record the head
+# frames of every episode at EVAL_VIDEO_STRIDE and score them against the predicted frames at episode end. Videos are
+# still written only into the EVAL_VIDEO_KEEP slots.
+EVAL_PRED_METRICS = os.environ.get("EVAL_PRED_METRICS", "0") == "1"
 # Rendering diagnostics (off by default). RENDER_LOG_DIR: one JSONL per task with every replan's
 # state, executed chunk and render time, and every episode's outcome. RENDER_SHADOW_SPP: also
 # re-render each replan's state at this ray-tracing spp (shadow cameras, envs/_base_task.py) and log how the policy's outputs diverge
@@ -389,7 +393,8 @@ def run_episode(TASK_ENV, args, model, task_name, now_id, now_seed, episode_info
 
     # Eval video: frames are captured only while a video slot (EVAL_VIDEO_KEEP per outcome)
     # is still open, and then every EVAL_VIDEO_STRIDE-th action (ray-traced head camera).
-    record = TASK_ENV.eval_video_path is not None and EVAL_VIDEO_KEEP > 0 and want_video()
+    metrics = EVAL_PRED_METRICS and TASK_ENV.eval_video_path is not None and hasattr(model, "score_episode")
+    record = (TASK_ENV.eval_video_path is not None and EVAL_VIDEO_KEEP > 0 and want_video()) or metrics
     TASK_ENV.eval_video_record = record
     if hasattr(model, "record_predictions"):
         model.record_predictions = record   # keep the predicted video latents of every replan
@@ -440,6 +445,17 @@ def run_episode(TASK_ENV, args, model, task_name, now_id, now_seed, episode_info
                                      "wall_s": round(time.perf_counter() - episode_t0, 2)}) + "\n")
         render_log.close()
     # task_total_reward += TASK_ENV.episode_score
+    if metrics and TASK_ENV.eval_video_frames:
+        try:   # a metrics problem must never fail the evaluation
+            setting = "randomized" if "randomized" in str(args["task_config"]).lower() else "clean"
+            summary = model.score_episode([k for k, _ in TASK_ENV.eval_video_frames],
+                                          [f for _, f in TASK_ENV.eval_video_frames],
+                                          {"task": task_name, "setting": setting, "episode": int(TASK_ENV.test_num),
+                                           "seed": int(now_seed), "success": bool(succ),
+                                           "instruction": TASK_ENV.get_instruction()})
+            print(f"[pred metrics] {task_name} {setting} seed={now_seed} {summary}")
+        except Exception:
+            print("[pred metrics] scoring failed\n" + traceback.format_exc())
     if TASK_ENV.eval_video_path is not None:
         if TASK_ENV.eval_video_frames and keep_video(succ):
             is_randomized = "randomized" in str(args["task_config"]).lower()

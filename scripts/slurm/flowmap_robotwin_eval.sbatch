@@ -33,6 +33,10 @@
 # skipped, and a lock left by a dead or timed-out job is taken over (the manager resumes).
 #
 # NAME labels the results: evaluate_results/robotwin/<ckpt tag>/<NAME>_nfe<K>/ (summary.json).
+# Another model's policy server (FLUX 3 Action): a fourth spec field "NAME|CKPT|STATS|SERVER_COMMAND", a bash command
+# with @address_file@ @nfe@ @seed@ @gpu_id@ @output_dir@ (EVALUATION.server_command; CKPT and STATS only need to
+# exist and name the results). With POLICY_SERVER=1 and EVAL_PRED_METRICS=1 every episode's head frames are scored
+# against the model's predicted video (servers that offer op "score").
 # Eager BF16 only: flow maps refuse torch.compile/TRT (backbone guard), and the FM
 # baseline runs the same stack so the comparison is like for like. Everything else
 # matches scripts/eval_flexpi_robotwin.sh (unseen instructions, 32-step replanning,
@@ -41,8 +45,9 @@ set -uo pipefail
 nfes="${4:-1 2 3 4}"; tasks="${5:?comma-separated task list}"
 episodes="${6:-10}"; phases="${7:-clean}"; per_gpu="${MAX_TASKS_PER_GPU:-2}"
 server="${POLICY_SERVER:-0}"; envs_per_gpu="${ENVS_PER_GPU:-4}"; envs_cold="${ENVS_PER_GPU_COLD:-$envs_per_gpu}"
+num_gpus="${NUM_GPUS:-4}"   # GPUs the manager uses (the job's allocation must hold them)
 if [[ -f "${1:?NAME or SPECFILE}" ]]; then specs=$(grep -v '^\s*#' "$1" | grep .); else specs="$1|${2:?CKPT}|${3:?DATASET_STATS}"; fi
-while IFS='|' read -r name ckpt stats; do
+while IFS='|' read -r name ckpt stats server_cmd; do
   [[ -f "$ckpt" && -f "$stats" ]] || { echo "Missing $ckpt or $stats" >&2; exit 2; }
 done <<< "$specs"
 # Runs from the submit directory: sbatch from the repo root; the env scripts sit next to it.
@@ -118,7 +123,9 @@ for i in range(torch.cuda.device_count()):
 # Two passes: the second takes over checkpoints left behind by jobs that died or timed out
 # while this one was busy (the manager resumes their finished tasks).
 for pass in 1 2; do
-while IFS='|' read -r name ckpt stats; do
+while IFS='|' read -r name ckpt stats server_cmd; do
+server_override=()
+[[ -n "${server_cmd:-}" ]] && server_override=("EVALUATION.server_command='${server_cmd}'")
 if complete "$name"; then echo "##### $name: complete, skipping"; continue; fi
 if ! claim "$name"; then echo "##### $name: running in job $(cat "$LOCKS/$name/owner"), skipping"; continue; fi
 echo "##### $name  ckpt=$ckpt  $(date)"
@@ -144,10 +151,10 @@ for nfe in $nfes; do
       +EVALUATION.use_per_cam=true \
       +EVALUATION.infer_joint_video=true +EVALUATION.infer_joint_dino=true +EVALUATION.infer_joint_pointmap=true \
       +EVALUATION.infer_present_video=true +EVALUATION.infer_present_dino=true +EVALUATION.infer_present_pointmap=true \
-      MULTIRUN.num_gpus=4 MULTIRUN.max_tasks_per_gpu="$per_gpu" \
+      MULTIRUN.num_gpus="$num_gpus" MULTIRUN.max_tasks_per_gpu="$per_gpu" \
       MULTIRUN.policy_server="$([[ $server = 1 ]] && echo true || echo false)" MULTIRUN.envs_per_gpu="$envs_try" \
       "MULTIRUN.phases=[$phases]" "MULTIRUN.tasks=[$tasks]" \
-      EVALUATION.output_dir="evaluate_results/robotwin/_/${name}_nfe${nfe}" < /dev/null; then
+      EVALUATION.output_dir="evaluate_results/robotwin/_/${name}_nfe${nfe}" "${server_override[@]}" < /dev/null; then
       break
     fi
     # The manager stops eval_robotwin_single.py, not the simulator under it: one stuck in a render

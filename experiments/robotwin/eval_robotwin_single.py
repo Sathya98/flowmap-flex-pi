@@ -290,6 +290,7 @@ def main(cfg: DictConfig):
     # the trained `data.train._target_` in charge.
     _append_override(overrides, "use_per_cam", cfg.EVALUATION.get("use_per_cam"))
 
+    server_command = cfg.EVALUATION.get("server_command")
     if serve_address_file:
         entry = [str(PROJECT_ROOT / "experiments" / "robotwin" / "serve_robotwin_policy.py"),
                  "--address-file", str(_resolve_path(str(serve_address_file), base=PROJECT_ROOT))]
@@ -304,6 +305,13 @@ def main(cfg: DictConfig):
         "--overrides",
         *overrides,
     ]
+    if serve_address_file and server_command:   # another model's server (EVALUATION.server_command)
+        command = str(server_command)
+        for key, value in (("address_file", _resolve_path(str(serve_address_file), base=PROJECT_ROOT)),
+                           ("gpu_id", cfg.gpu_id), ("nfe", cfg.EVALUATION.num_inference_steps), ("seed", cfg.seed),
+                           ("output_dir", run_output_dir)):
+            command = command.replace(f"@{key}@", str(value))
+        cmd = ["bash", "-c", command]
 
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)

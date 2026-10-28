@@ -59,6 +59,11 @@ EVALUATION:
   worker_units_file: null  # set by run_robotwin_manager.py (persistent workers); not for direct use
   serve_address_file: null  # set by run_robotwin_manager.py: run the policy server, publishing its address here
   policy_server: null       # set by run_robotwin_manager.py: the server address file this worker uses
+  # A policy server of another model (FLUX 3 Action: faster-flux-action/scripts/serve_robotwin_flux.py), run instead
+  # of serve_robotwin_policy.py in serve mode: a bash command with @address_file@, @gpu_id@, @nfe@, @seed@ and
+  # @output_dir@ filled in (not {...}: Hydra reads braces as a dict). It speaks flexpi_policy/policy_server.py's
+  # protocol; the simulator workers are unchanged.
+  server_command: null
 
 MULTIRUN:
   enabled: false

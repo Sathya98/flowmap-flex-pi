@@ -175,6 +175,7 @@ class RemotePolicy:
         self.replan_steps = int(info["replan_steps"])
         self.num_inference_steps = int(info["num_inference_steps"])
         self.seed = info["seed"]
+        self.ops = tuple(info.get("ops", ("infer", "decode", "info")))   # servers of other models may add ops
         print(f"[FlexPi] remote policy at {address['host']}:{address['port']} | horizon={self.action_horizon} "
               f"replan={self.replan_steps} NFE={self.num_inference_steps}", flush=True)
         self.timing_enabled = bool(timing_enabled)
@@ -232,6 +233,15 @@ class RemotePolicy:
         clips = self._call({"op": "decode", "latents": [lat for _, lat in self._predictions],
                             "frame_hw": tuple(frame_hw)})["clips"]
         return frames_per_step([k0 for k0, _ in self._predictions], clips, num_steps, self.action_horizon)
+
+    def score_episode(self, steps, frames, meta):
+        """Video metrics of this episode on the server (op ``score``, servers that offer it): the recorded head
+        frames against the predictions of the replans before them. Returns the server's summary, or None."""
+        if "score" not in self.ops or not self._predictions or not frames:
+            return None
+        return self._call({"op": "score", "starts": [k0 for k0, _ in self._predictions],
+                           "latents": [lat for _, lat in self._predictions], "steps": list(map(int, steps)),
+                           "frames": np.stack(frames), "meta": dict(meta)})["summary"]
 
     def render_divergence(self, *args, **kwargs):
         raise NotImplementedError("rendering diagnostics (RENDER_SHADOW_SPP) need the in-process policy, "
