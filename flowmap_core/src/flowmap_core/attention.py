@@ -16,6 +16,7 @@ import torch.nn.functional as F
 
 JVP_BACKENDS = ("explicit", "tvm")
 _jvp_backend = "explicit"
+_explicit_head_chunk = 0   # > 0: explicit JVP attention in head groups, each reentrant-dual checkpointed
 
 
 def set_jvp_attention_backend(name):
@@ -30,6 +31,20 @@ def get_jvp_attention_backend():
     return _jvp_backend
 
 
+def set_explicit_head_chunk(heads):
+    """Explicit forward-AD attention in groups of ``heads`` heads (0 = all at once, the default). Each group runs in
+    its own ``checkpoint.reentrant_dual_checkpoint`` while grad is enabled, so only one group's FP32 L x L buffers
+    and their tangents exist at a time (forward and recompute alike). Exact: heads are independent."""
+    global _explicit_head_chunk
+    if int(heads) != heads or heads < 0:
+        raise ValueError("heads must be a nonnegative integer")
+    _explicit_head_chunk = int(heads)
+
+
+def get_explicit_head_chunk():
+    return _explicit_head_chunk
+
+
 def scaled_dot_product_attention(q, k, v, attn_mask=None):
     if torch.autograd.forward_ad._current_level < 0:
         return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
@@ -37,7 +52,22 @@ def scaled_dot_product_attention(q, k, v, attn_mask=None):
         from . import jvp_attention
         if jvp_attention.supported(q, attn_mask):
             return jvp_attention.dual_attention(q, k, v, attn_mask=attn_mask)
+    if _explicit_head_chunk and q.shape[-3] > _explicit_head_chunk:
+        return _explicit_attention_chunked(q, k, v, attn_mask, _explicit_head_chunk)
     return _explicit_attention(q, k, v, attn_mask)
+
+
+def _explicit_attention_chunked(q, k, v, attn_mask, step):
+    from .checkpoint import reentrant_dual_checkpoint
+
+    def head_slice(mask, h):
+        if mask is None or mask.ndim < 4 or mask.shape[-3] == 1:
+            return mask
+        return mask[..., h:h + step, :, :]
+
+    return torch.cat([reentrant_dual_checkpoint(_explicit_attention, q[..., h:h + step, :, :], k[..., h:h + step, :, :],
+                                                v[..., h:h + step, :, :], head_slice(attn_mask, h))
+                      for h in range(0, q.shape[-3], step)], dim=-3)
 
 
 def _explicit_attention(q, k, v, attn_mask=None):
