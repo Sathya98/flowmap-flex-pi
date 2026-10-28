@@ -43,6 +43,11 @@ class FlowMapObjectiveConfig:
     # segment); conditional: legacy ablation.
     time_sampling: str = "uniform_triangle"
     grid_steps: tuple = (1, 2)
+    # Mixture: this fraction of the off-diagonal examples (a Bernoulli draw per example) is
+    # drawn on the inference grid of grid_steps instead, the rest by time_sampling. With
+    # grid_steps=(1,) it puts the one-step path (s = 1, t uniform along it) first while the
+    # base sampling keeps every jump size trained. 0 = off (no extra random numbers drawn).
+    grid_fraction: float = 0.0
     # Curriculum (optimizer-update schedule; None/0 = off): the maximum jump grows linearly
     # from strip_width_start to strip_width over strip_anneal_updates, and from
     # uniform_jump_from_update on the sampling switches to uniform_jump.
@@ -84,8 +89,12 @@ class FlowMapObjectiveConfig:
             raise ValueError("A strip schedule needs both strip_width_start and strip_anneal_updates")
         if self.uniform_jump_from_update is not None and self.uniform_jump_from_update < 0:
             raise ValueError("uniform_jump_from_update must be nonnegative")
-        if self.time_sampling == "inference_grid":
-            if self.has_time_schedule:
+        if not 0 <= float(self.grid_fraction) <= 1:
+            raise ValueError("grid_fraction must be in [0, 1]")
+        if self.grid_fraction > 0 and self.time_sampling == "inference_grid":
+            raise ValueError("grid_fraction mixes grid pairs into another time_sampling; inference_grid is all grid")
+        if self.time_sampling == "inference_grid" or self.grid_fraction > 0:
+            if self.time_sampling == "inference_grid" and self.has_time_schedule:
                 raise ValueError("inference_grid sampling has no strip or sampling schedule")
             for k in self.grid_steps:      # every grid jump must lie inside the trained strip
                 self.inference_nodes(k, "cpu")
@@ -258,15 +267,28 @@ def sample_inference_grid_pairs(batch_size, grid_steps, device, shift=1.0, gener
     return s, s - (s - lo) * w
 
 
-def training_time_pairs(cfg, batch_size, device, update=None):
-    """Off-diagonal (s, t) for one batch at optimizer update ``update`` (schedules resolved)."""
+def training_time_pairs_mixed(cfg, batch_size, device, update=None):
+    """Off-diagonal (s, t) for one batch at optimizer update ``update`` (schedules resolved), and which
+    examples came from the inference grid (``grid_fraction``; None when the mixture is off). Grid pairs are
+    already on the sampler's shifted grid; a caller that maps the base pairs through a noise-level law must
+    leave the grid ones alone."""
     if cfg.has_time_schedule and update is None:
         raise ValueError("A flow-map time schedule needs the optimizer update (training_loss(update=...))")
     width = cfg.strip_width if update is None else cfg.strip_width_at(update)
     sampling = cfg.time_sampling if update is None else cfg.time_sampling_at(update)
     if sampling == "inference_grid":
-        return sample_inference_grid_pairs(batch_size, cfg.grid_steps, device, cfg.schedule_shift)
-    return sample_level_pair_strip(batch_size, width, device, torch.float32, sampling=sampling)
+        return sample_inference_grid_pairs(batch_size, cfg.grid_steps, device, cfg.schedule_shift) + (None,)
+    s, t = sample_level_pair_strip(batch_size, width, device, torch.float32, sampling=sampling)
+    if cfg.grid_fraction <= 0:
+        return s, t, None
+    on_grid = torch.rand(batch_size, device=device) < cfg.grid_fraction
+    gs, gt = sample_inference_grid_pairs(batch_size, cfg.grid_steps, device, cfg.schedule_shift)
+    return torch.where(on_grid, gs, s), torch.where(on_grid, gt, t), on_grid
+
+
+def training_time_pairs(cfg, batch_size, device, update=None):
+    """Off-diagonal (s, t) for one batch at optimizer update ``update`` (schedules resolved)."""
+    return training_time_pairs_mixed(cfg, batch_size, device, update)[:2]
 
 
 def map_residuals(predict, teacher, x, s, t, cfg, diagnostics=None):

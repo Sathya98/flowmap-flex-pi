@@ -1,11 +1,45 @@
 """Self-distillation helpers (diagonal mask, slice_batch, TimeLossWeight) and EvaluationEMA."""
 from dataclasses import dataclass
 
+import pytest
 import torch
 from torch import nn
 
 from flowmap_core.ema import EvaluationEMA
-from flowmap_core.flowmap_self import TimeLossWeight, slice_batch, update_diagonal_mask
+from flowmap_core.flowmap_self import BinnedLossNormalizer, TimeLossWeight, slice_batch, update_diagonal_mask
+
+
+def test_binned_normalizer_is_the_inverse_bin_mean_at_unit_level():
+    norm = BinnedLossNormalizer(s_edges=(0.5,), jump_edges=(0.3,), decay=0.5, min_count=2, max_ratio=10.0)
+    s = torch.tensor([0.9, 0.9, 0.9, 0.2, 0.2, 0.2])
+    t = torch.tensor([0.0, 0.0, 0.0, 0.1, 0.1, 0.1])        # bins: (s>=.5, jump>=.3) x3, (s<.5, jump<.3) x3
+    assert torch.equal(norm.weights(s, t), torch.ones(6))   # nothing observed: weight 1 everywhere
+    norm.observe(torch.tensor([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]), s, t)
+    mean, weight = norm.table()
+    total = (3 * 4.0 + 3 * 0.1) / 6
+    assert mean[1, 1] == 4.0 and mean[0, 0] == pytest.approx(0.1) and torch.isnan(mean[0, 1])
+    assert weight[1, 1] == pytest.approx(total / 4.0) and weight[0, 0] == pytest.approx(min(10.0, total / 0.1))
+    assert weight[0, 1] == 1.0                                # unobserved bin
+    w = norm.weights(s, t)
+    assert w.dtype == torch.float32 and torch.allclose(w[:3], weight[1, 1].float()) and torch.allclose(w[3:], weight[0, 0].float())
+    # the mean weighted loss equals the mean raw loss (up to the clamp) when the weights are at their optimum
+    raw = torch.tensor([4.0, 4.0, 4.0, 0.1, 0.1, 0.1])
+    unclamped = BinnedLossNormalizer(s_edges=(0.5,), jump_edges=(0.3,), decay=0.5, min_count=2, max_ratio=1e9)
+    unclamped.observe(raw, s, t)
+    assert float((unclamped.weights(s, t) * raw).mean()) == pytest.approx(float(raw.mean()))
+    # decay and min_count: a single new example in a fresh bin does not get a weight until min_count is reached
+    norm.observe(torch.tensor([1.0]), torch.tensor([0.9]), torch.tensor([0.8]))  # bin (1, 0): count 1 < 2
+    assert norm.table()[1][1, 0] == 1.0 and norm.counts[1, 1] == pytest.approx(1.5)
+    # resume: the statistics travel in the state dict, float64
+    other = BinnedLossNormalizer(s_edges=(0.5,), jump_edges=(0.3,), decay=0.5, min_count=2, max_ratio=10.0)
+    other.load_state_dict(norm.state_dict())
+    assert torch.equal(other.sums, norm.sums) and other.sums.dtype == torch.float64
+    assert torch.equal(other.weights(s, t), norm.weights(s, t))
+    summary = norm.summary()
+    assert summary["s_edges"] == [0.5] and len(summary["mean"]) == 2 and len(summary["weight"][0]) == 2
+    other.sums = other.sums.bfloat16()
+    with pytest.raises(RuntimeError, match="float64"):
+        other.weights(s, t)
 
 
 def test_effective_batch_split_and_reproducible_resume():

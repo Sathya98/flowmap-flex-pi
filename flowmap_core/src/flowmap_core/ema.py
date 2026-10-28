@@ -9,8 +9,14 @@ next optimizer step, can change them before the copy lands), and a thread
 folds that snapshot into the shadows while training continues. The arithmetic
 is the synchronous one, so results are bit-identical. Every reader waits for a
 pending fold first.
+
+With ``copy_stream=True`` the snapshot copies run on a side CUDA stream instead
+(after the work already queued on the current stream), so the next microsteps'
+kernels do not queue behind a weights-sized device-to-host copy. The caller
+then owns the ordering: call ``fence()`` before anything that writes the
+weights (the next optimizer step). Same bytes, so the same shadows.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext as _nullcontext
 import threading
 import time
 
@@ -20,10 +26,12 @@ import torch
 class EvaluationEMA:
     CHUNK = 1 << 26   # elements per fold operation: few, long ops (GIL-free) in the thread
 
-    def __init__(self, model, decays, background=None):
+    def __init__(self, model, decays, background=None, copy_stream=False):
         self.decays = tuple(decays)
         self.updates = 0
         self.background = background     # None: in the background iff the weights are on CUDA
+        self.copy_stream = copy_stream    # snapshot on a side stream (caller fences before writes)
+        self._stream = None
         self.fold_seconds = None          # duration of the last fold (timing harness)
         self._staging = self._copied = self._pending = self._error = self._chunk = None
         trainable = [(n, p.detach()) for n, p in model.named_parameters() if p.requires_grad]
@@ -54,6 +62,12 @@ class EvaluationEMA:
     def shadow(self):
         self.wait()
         return self._shadow
+
+    def fence(self):
+        """Make the current CUDA stream wait for the last snapshot's copies (``copy_stream`` mode; no-op
+        otherwise, where the copies already run on the stream that will write the weights)."""
+        if self.copy_stream and self._copied is not None:
+            torch.cuda.current_stream().wait_event(self._copied)
 
     def wait(self):
         """Block until the last update is folded in; re-raise a failure from its thread."""
@@ -88,17 +102,25 @@ class EvaluationEMA:
             self._staging = [torch.empty(size, dtype=dtype, pin_memory=cuda)
                              for dtype, _, _, size in self._groups]
         # Snapshot into (pinned) host buffers on the current stream: later kernels,
-        # such as the next optimizer step, are ordered after these copies.
-        for (_, members, _, _), staged in zip(self._groups, self._staging):
-            start = 0
-            for name, _ in members:
-                value = parameters[name].detach()
-                staged[start:start + value.numel()].view(value.shape).copy_(value, non_blocking=cuda)
-                start += value.numel()
-        self._copied = None
-        if cuda:
-            self._copied = torch.cuda.Event()
-            self._copied.record()
+        # such as the next optimizer step, are ordered after these copies. With
+        # copy_stream the copies follow the queued work on a side stream instead,
+        # and fence() orders the next write after them.
+        side = cuda and self.copy_stream
+        if side:
+            if self._stream is None:
+                self._stream = torch.cuda.Stream()
+            self._stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self._stream) if side else _nullcontext():
+            for (_, members, _, _), staged in zip(self._groups, self._staging):
+                start = 0
+                for name, _ in members:
+                    value = parameters[name].detach()
+                    staged[start:start + value.numel()].view(value.shape).copy_(value, non_blocking=cuda)
+                    start += value.numel()
+            self._copied = None
+            if cuda:
+                self._copied = torch.cuda.Event()
+                self._copied.record()
         self.updates += 1
         if not (self.background if self.background is not None else cuda):
             self._fold()
