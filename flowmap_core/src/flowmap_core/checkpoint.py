@@ -71,7 +71,8 @@ def checkpoint(function, *args, use_reentrant=False, **kwargs):
 class _ReentrantDual(torch.autograd.Function):
     """Forward: the wrapped function's primal and tangent outputs under ``no_grad`` (no graph is built, so no saved
     tensor keeps a tangent alive until the dual level exits). Backward: recompute in a fresh dual level with grad
-    enabled, backpropagate into both outputs (parameter grads accumulate there), return the input grads."""
+    enabled, backpropagate into both outputs (parameter grads accumulate there), return the input grads. Slots of
+    absent tangents hold None, in and out, so tangent-free inputs stay plain tensors in the recompute."""
 
     @staticmethod
     def forward(ctx, run, *flat):
@@ -82,14 +83,14 @@ class _ReentrantDual(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, *grads):
-        inputs = [x.detach().requires_grad_(x.requires_grad) for x in ctx.saved_tensors]
+        inputs = [None if x is None else x.detach().requires_grad_(x.requires_grad) for x in ctx.saved_tensors]
         with torch.enable_grad(), fw.dual_level(), fw._set_fwd_grad_enabled(True):
             outputs = ctx.run(*inputs)
         pairs = [(o, g) for o, g in zip(outputs, grads)
                  if g is not None and isinstance(o, torch.Tensor) and o.requires_grad]
         if pairs:
             torch.autograd.backward([o for o, _ in pairs], [g for _, g in pairs])
-        return (None, *[x.grad if x.requires_grad else None for x in inputs])
+        return (None, *[x.grad if (x is not None and x.requires_grad) else None for x in inputs])
 
 
 def reentrant_dual_checkpoint(function, *args, **kwargs):
@@ -102,27 +103,30 @@ def reentrant_dual_checkpoint(function, *args, **kwargs):
     dual level exits (faster-wams notes/flux-flowmap-lsd.md §3). Here the forward builds no graph at all, and the
     recompute in backward costs one extra dual forward per block, as any checkpoint does.
 
-    Outside a dual level, or with grad disabled, this is ``checkpoint``. Missing tangents travel as zeros; integer and
-    bool tensors (ids, masks) are constants. The wrapped function must be deterministic (no RNG): the recompute does
-    not restore RNG state.
+    Outside a dual level, or with grad disabled, this is ``checkpoint``. Inputs without a tangent stay plain tensors
+    and outputs without one come back plain (as with ``checkpoint``: no zero tangents are invented, so kernels see
+    the same duals either way); integer and bool tensors (ids, masks) are constants. The wrapped function must be
+    deterministic (no RNG): the recompute does not restore RNG state.
     """
     if not torch.is_grad_enabled() or fw._current_level < 0:
         return checkpoint(function, *args, **kwargs)
     leaves, input_spec = tree_flatten((args, kwargs))
-    # floating tensors travel as (primal, tangent) slots; integer/bool tensors (ids, masks) stay constants
+    # floating tensors travel as (primal, tangent-or-None) slots; integer/bool tensors (ids, masks) stay constants
     positions = [i for i, value in enumerate(leaves) if isinstance(value, torch.Tensor) and value.is_floating_point()]
     flat = []
     for i in positions:
         primal, tangent = fw.unpack_dual(leaves[i])
-        flat += [primal, torch.zeros_like(primal) if tangent is None else tangent]
+        flat += [primal, tangent]
     output_spec = None
-    kinds = []   # per output leaf: True for a tensor (two slots), False for anything else (passed through)
+    kinds = []   # per output leaf: True for a floating tensor (two slots), False for anything else (passed through)
+    others = []
 
     def run(*values):
         nonlocal output_spec
         inputs = list(leaves)
         for j, i in enumerate(positions):
-            inputs[i] = fw.make_dual(values[2 * j], values[2 * j + 1])
+            primal, tangent = values[2 * j], values[2 * j + 1]
+            inputs[i] = primal if tangent is None else fw.make_dual(primal, tangent)
         call_args, call_kwargs = tree_unflatten(inputs, input_spec)
         outputs, output_spec = tree_flatten(function(*call_args, **call_kwargs))
         kinds[:] = [isinstance(o, torch.Tensor) and o.is_floating_point() for o in outputs]
@@ -130,13 +134,13 @@ def reentrant_dual_checkpoint(function, *args, **kwargs):
         for o, kind in zip(outputs, kinds):
             if kind:
                 primal, tangent = fw.unpack_dual(o)
-                result += [primal, torch.zeros_like(primal) if tangent is None else tangent]
+                result += [primal, tangent]
         others[:] = [o for o, kind in zip(outputs, kinds) if not kind]
         return tuple(result)
 
-    others = []
     with fw._set_fwd_grad_enabled(False):
         result = _ReentrantDual.apply(run, *flat)
-    tensors = iter(fw.make_dual(result[2 * j], result[2 * j + 1]) for j in range(len(result) // 2))
+    tensors = iter(result[2 * j] if result[2 * j + 1] is None else fw.make_dual(result[2 * j], result[2 * j + 1])
+                   for j in range(len(result) // 2))
     rest = iter(others)
     return tree_unflatten([next(tensors) if kind else next(rest) for kind in kinds], output_spec)

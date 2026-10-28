@@ -222,3 +222,23 @@ def test_tvm_routes_single_token_sequences_to_explicit():
     finally:
         attention.set_jvp_attention_backend("explicit")
     assert float(dq.abs().max()) == 0.0 and float(dk.abs().max()) == 0.0  # one key: q and k get no gradient
+
+
+def test_reentrant_dual_keeps_tangent_free_inputs_plain():
+    """No zero tangents are invented: a block whose inputs carry no tangent sees plain tensors (FLUX's text stream;
+    fused kernels must not be handed exact-zero tangents they were never validated on)."""
+    seen = []
+
+    def block(x, y):
+        seen.append((fw.unpack_dual(x).tangent is None, fw.unpack_dual(y).tangent is None))
+        return x * 2, y + 1
+
+    x = torch.randn(3, requires_grad=True)
+    y = torch.randn(3, requires_grad=True)
+    with fw.dual_level():
+        a, b = reentrant_dual_checkpoint(block, fw.make_dual(x, torch.ones(3)), y)
+        assert fw.unpack_dual(a).tangent is not None and fw.unpack_dual(b).tangent is None
+        loss = fw.unpack_dual(a).primal.sum() + fw.unpack_dual(a).tangent.sum() + b.sum()
+    loss.backward()
+    assert seen == [(False, True), (False, True)]   # forward and recompute alike
+    assert torch.equal(x.grad, torch.full((3,), 2.0)) and torch.equal(y.grad, torch.ones(3))
