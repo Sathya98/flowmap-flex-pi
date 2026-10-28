@@ -18,10 +18,11 @@ pytest flowmap_core/tests            # CPU, torch-only; FlexPi imports are block
 |---|---|
 | `flowmap` | `FlowMapObjectiveConfig` (objective, time sampling, weights, EMA decays, `jvp_attention` backend), `map_residuals` (LMD, EMD, PFMM, LSD, ESD, PSD-M/U over a tuple of jointly moving streams), `sample_level_pair_strip`, `affine_flow_map`, `tuple_jvp`, `dX_dt_forward_ad` / `dX_dt_finite_difference`. |
 | `flowmap_self` | `update_diagonal_mask` (75/25 diagonal/off-diagonal split stratified by microstep, rank-consistent without a collective), `slice_batch`, `TimeLossWeight` (learned two-time loss weight). |
-| `attention` | `scaled_dot_product_attention` that works under forward AD with backward through the tangent; backend `explicit` (FP32 L×L) or `tvm` (`set_jvp_attention_backend`). |
+| `attention` | `scaled_dot_product_attention` that works under forward AD with backward through the tangent; backend `explicit` (FP32 L×L) or `tvm` (`set_jvp_attention_backend`, H100 only at head dim 128); `set_explicit_head_chunk` runs the explicit JVP in checkpointed head groups. |
 | `jvp_attention` | Fused attention JVP (`attention_jvp`, `dual_attention`) with mask row-grouping (`RowGroups`) and a per-mask plan cache; vendored Triton kernels in `tvm/`. |
 | `normalization` | `ForwardADLayerNorm` (BF16-safe under forward AD). |
-| `checkpoint` | Activation checkpointing that carries dual tensors (reverse-over-forward). |
+| `checkpoint` | Activation checkpointing that carries dual tensors (reverse-over-forward); `reentrant_dual_checkpoint` also frees the tangents during the forward (needed on torch ≥ 2.10). |
+| `fsdp_compat` | `patch_fsdp2_forward_ad`: the identity `jvp` FSDP2's `RegisterPostBackwardFunction` lacks. |
 | `ema` | `EvaluationEMA`: multi-decay FP32 shadow, flat chunked fold, optional background thread. |
 | `step_profile` | `trace_summary` (GPU busy vs wall from a chrome trace), `SyncSites` (host-sync call sites), `write_report`. |
 | `deepspeed_compat` | ZeRO-1/2 hook-count patch for DeepSpeed 0.18.0–0.18.6 (a no-op from 0.18.7). Env switch keeps its FlexPi name, `FLEXPI_DS_HOOK_COUNT_CACHE=0`. |
@@ -40,9 +41,12 @@ pytest flowmap_core/tests            # CPU, torch-only; FlexPi imports are block
   replaced by `ForwardADLayerNorm` wherever forward AD passes.
 - The cache layout on top of `ArrayStore` (FlexPi: `flexpi.datasets.latent_cache.LatentCache`).
 
+The rules every port follows (objectives, Δ embedding and its scale, forward-AD plumbing, stability defaults,
+gates, evaluation protocol) are collected in `../docs/FLOW_MAP_PRINCIPLES.md`.
+
 ## Versions
 
-Validated on torch 2.7.1 / Triton 3.3.1. The forward-AD workarounds (`attention`,
+Validated on torch 2.7.1 / Triton 3.3.1 (FlexPi), 2.11 / 3.6 (diffsynth WM) and 2.10 / 3.6 (FLUX 3 Action). The forward-AD workarounds (`attention`,
 `normalization`, `checkpoint`) target PyTorch 2.7 behaviour; re-validate on other versions
 (the TVM kernels with `jvp_kernel_analysis/validate_tvm.py` in flowmap-flex-pi).
 
