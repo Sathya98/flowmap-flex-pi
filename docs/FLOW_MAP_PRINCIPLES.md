@@ -184,7 +184,13 @@ The Lagrangian objectives need `∂_t v`, which is reverse-over-forward. What it
 4. Checkpointed = un-checkpointed grads (fp64).
 5. Sharded (ZeRO-2 or FSDP2) = single process.
 6. K-step map with an untrained Δ = K Euler steps of FM at the same nodes (bitwise).
-7. TVM vs explicit on one real microstep: grad cosine ≥ 0.9999, calibrated by explicit vs explicit.
+7. TVM vs explicit on one real microstep, **against a reference with the attention math in FP64**.
+   - Explicit vs explicit is bitwise identical in one process, so it calibrates nothing.
+   - FLUX's full bf16 gradient moves by cosine 0.12 from attention rounding alone with an untrained Δ path, and by
+     0.71 with a random Δ path.
+   - Pass when TVM is no worse than explicit FP32 against FP64 (FLUX: 0.916 vs 0.883).
+   - Back it with a kernel sweep over the model's attention lengths and a well-conditioned reduced-depth model
+     (FLUX: cosine 0.99999).
 8. Cached = online encode on the cache's GPU type; the FM baseline reproduces its own recipe.
 9. Exact resume: same losses as the uninterrupted run.
 
