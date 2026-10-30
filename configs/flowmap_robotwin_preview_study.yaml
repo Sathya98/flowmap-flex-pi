@@ -1,0 +1,51 @@
+# RoboTwin study from flex-pi/flexpi-pretrain-preview (../notes/flexpi-preview-lsd.md): an FM
+# fine-tune and LSD directly from the preview, one epoch each over the stride-8 latent cache
+# (~785k windows / 192 = ~4.09k updates; mb2 x 24 x 4 GPUs), full joint (all four streams).
+# Shared settings follow flowmap_robotwin_study (the released-checkpoint study) except the
+# init, the data and the budget. The arm configs set the objective.
+defaults:
+  - flowmap_robotwin_preview_base
+  - _self_
+output_dir: ${oc.env:FLOWMAP_RUN_DIR,./runs/flowmap_preview/robotwin_preview_manual}
+max_steps: null
+num_epochs: 1
+batch_size: 2
+gradient_accumulation_steps: 24
+learning_rate: ???          # open (2026-10-30): the earlier study's 1e-5 adapted an in-domain checkpoint
+fused_adamw: true
+num_workers: 4
+log_every: 1
+save_every: 500
+keep_last_n_states: 1
+keep_last_n_weights: 1
+keep_weight_steps: [500, 1000, 2000, 3000, 4000]
+fail_on_nonfinite: true
+# Pause at an optimizer boundary and resume the SAME schedule in the next 24 h job.
+max_runtime_seconds: 72000
+stop_after_steps: null
+# Training-set previews (not benchmark validation): one clip from each of four tasks
+# (first frames of episodes 0, 6875, 13750, 20625), as in the earlier study.
+eval_every: 500
+eval_video: true
+eval_num_inference_steps: 2
+eval_nfes: [1, 2, 4]
+eval_namespace: train_preview
+eval_seed: 2026
+eval_at_start: false
+eval_on_pause: true
+eval_fixed_indices: [0, 1397665, 2790651, 4065121]
+wandb:
+  enabled: true
+  workspace: null
+  isolated: true
+  project: flowmap-flex-pi
+  mode: offline
+data:
+  latent_cache_dir: ./data/latent_cache/robotwin34_preview_s8_v1
+model:
+  flow_map:
+    jvp_attention: tvm
+    # One EMA sized for a ~4k-update run (horizon ~200 updates).
+    ema_decays: [0.995]
+    dt_method: ad
+    detach_derivatives: false

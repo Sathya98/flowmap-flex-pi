@@ -1,0 +1,13 @@
+# FM fine-tune from the preview (flowmap_robotwin_preview_study.yaml): FlexPi's own flow-matching
+# loss (per-stream timesteps, the preview's scheduler shifts), full joint, same data, batch,
+# budget and clip as the LSD arm. The baseline at NFE 1/2/4 and the LMD teacher afterwards.
+# No flow-map EMA exists for FM: compare raw weights (LSD saves raw weights too).
+defaults:
+  - flowmap_robotwin_preview_study
+  - _self_
+wandb:
+  name: robotwin-preview-fm-s42
+  group: robotwin-preview-fm
+model:
+  flow_map:
+    enabled: false

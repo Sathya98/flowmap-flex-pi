@@ -1,0 +1,19 @@
+# LSD directly from the preview (flowmap_robotwin_preview_study.yaml), the earlier RoboTwin
+# study's LSD-grid recipe: 75% diagonal FM / 25% off-diagonal, off-diagonal pairs exactly the
+# 1- and 2-step sampling maps (grid (1, 2)), learned time weight. With the two stability fixes:
+# Δ scale 10 (base config) and the learned weight in its own group at an absolute lr of ~5e-3
+# (what the calm diffsynth and FLUX runs used): weight_lr_mult = 5e-3 / learning_rate.
+defaults:
+  - flowmap_robotwin_preview_study
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-grid-s42
+  group: robotwin-preview-lsd
+model:
+  flow_map:
+    objective: lsd
+    learned_time_weighting: true
+    weight_lr_mult: ???
+    self_diagonal_fraction: 0.75
+    time_sampling: inference_grid
+    grid_steps: [1, 2]

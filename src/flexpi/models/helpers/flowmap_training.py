@@ -175,6 +175,19 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         noise = {name: torch.randn_like(clean[name]) for name in active}
     elif any(name not in noise or noise[name].shape != clean[name].shape for name in active):
         raise ValueError('Diagnostic noise must match every active stream shape')
+    # Scatter-padded action channels (a 34-D head on a narrower embodiment) stay exactly 0 in
+    # every state, target and velocity, as in FM training and in the samplers (_zero_padded_action);
+    # the action loss already averages over the real channels only.
+    dims_pad = inputs.get('action_dim_is_pad')
+    action_valid = None
+    if dims_pad is not None:
+        action_valid = (~dims_pad.to(clean['action'].device, torch.bool)).float()
+        action_valid = action_valid[:, None, :] if action_valid.ndim == 2 else action_valid
+    if model._action_dim_mask_trained is not True:
+        if dims_pad is not None and bool(dims_pad.any()):
+            model._action_dim_mask_trained = True
+        elif model._action_dim_mask_trained is None:
+            model._action_dim_mask_trained = False
     x = []
     targets = []
     for name in active:
@@ -182,6 +195,8 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         target = noise[name].float() - data
         if name != 'action':
             target = torch.cat((torch.zeros_like(target[:, :, :1]), target[:, :, 1:]), dim=2)
+        elif action_valid is not None:
+            data, target = data * action_valid, target * action_valid
         targets.append(target)
         x.append(affine_flow_map(data, target, torch.zeros_like(s), s))
     x = tuple(x)
@@ -197,6 +212,8 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         ctx, cmask = (context, mask) if owner is model else (teacher_context, teacher_mask)
         result = predict_streams(owner, full, lo, hi, ctx, cmask,
                                  inputs['fuse_vae_embedding_in_latents'], active)
+        if action_valid is not None:
+            result['action'] = result['action'] * action_valid
         return tuple(result[name] for name in active)
     def velocity(state, time):
         value = predict(state, time, time, model if cfg.self_distillation else teacher)

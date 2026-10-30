@@ -579,7 +579,7 @@ class WorldActionRobotWinPolicy:
         state_batch = self.processor.action_state_merger.forward(state_batch)
         return state_batch["state"]
 
-    def _denormalize_action(self, action: torch.Tensor) -> np.ndarray:
+    def _denormalize_action(self, action: torch.Tensor, state: Optional[np.ndarray] = None) -> np.ndarray:
         if action.ndim == 2:
             action = action.unsqueeze(0)
         if action.ndim != 3:
@@ -608,6 +608,11 @@ class WorldActionRobotWinPolicy:
         batch = merger.backward(batch)
         batch = self.processor.normalizer.backward(batch)
         if self.processor.action_state_transforms is not None:
+            if state is not None:
+                # Relative actions (RelativeJointAction) invert against the observed raw state,
+                # the anchor training used: a one-frame state window.
+                state_key = self.processor.shape_meta["state"][0]["key"]
+                batch["state"] = {state_key: torch.as_tensor(state, dtype=torch.float32).reshape(1, 1, -1)}
             for trans in reversed(self.processor.action_state_transforms):
                 batch = trans.backward(batch)
         return batch["action"][action_key].numpy()
@@ -797,7 +802,7 @@ class WorldActionRobotWinPolicy:
         with torch.no_grad():
             pred = self.model.infer_action(**infer_kwargs)
         if probe:
-            return self._denormalize_action(pred["action"])[0], pred
+            return self._denormalize_action(pred["action"], state_vector)[0], pred
         if self.keep_last_pred:
             self._last_pred = pred
         if self.timing_enabled:
@@ -809,7 +814,7 @@ class WorldActionRobotWinPolicy:
         if self.record_predictions and pred.get("video_latents") is not None:
             self._predictions.append((self.step_count, pred["video_latents"].to(torch.bfloat16)))
         action_tensor = pred["action"]  # [T, D]
-        action_chunk = self._denormalize_action(action_tensor)[0]  # [T, D]
+        action_chunk = self._denormalize_action(action_tensor, state_vector)[0]  # [T, D]
         return action_chunk
 
     def _fill_action_queue(self, observation: Dict[str, Any], instruction: str) -> None:

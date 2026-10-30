@@ -1,0 +1,174 @@
+# RoboTwin 2.0 in the 34-D mixed-embodiment layout of the FlexPi pretrain previews
+# (docs/MIXED_EMBODIMENT_34D.md). RoboTwin's 14-D aloha state/action
+# [L joint 0-5, L gripper, R joint 0-5, R gripper] maps to the 34-D slots
+#   L joints -> 20:26, L gripper -> 18, R joints -> 27:33, R gripper -> 19;
+# the EEF slots 0:18 (RoboTwin's LeRobot data has no EEF pose) and the 7th-joint
+# slots 26/33 are pad: masked out of the loss (emit_action_dim_is_pad) and held at
+# 0 when sampling. Actions are joint deltas to the window's first state, grippers
+# absolute, the state absolute (RelativeJointAction, the preview's anchor="first"
+# convention without the EEF part). Stats: frame-pooled q01/q99 fit on RoboTwin
+# (scripts/norm_stats/fit_pooled_stats.py --data-config robotwin34), unclamped, as
+# the preview trained its own.
+train:
+  _target_: flexpi.datasets.lerobot.robot_video_dataset.RobotVideoDataset
+  depth_codec: x264rgb   # x264rgb (decord fast path, ~1.20× prod throughput) or ffv1 (pyav)
+  # Depth is always decoded at the 9 RGB-anchor frames (video_sample_indices)
+  # — the pointmap stream stays 1:1 with the RGB stream the model trains on.
+  dataset_dirs:
+    - ./data/robotwin2.0_3d/robotwin2.0_3d
+  shape_meta:
+    images:
+      - key: cam_high
+        raw_shape: [3, 240, 320]
+        shape: [3, 240, 320]
+      - key: cam_left_wrist
+        raw_shape: [3, 240, 320]
+        shape: [3, 240, 320]
+      - key: cam_right_wrist
+        raw_shape: [3, 240, 320]
+        shape: [3, 240, 320]
+    depth:
+      - key: cam_high
+        raw_shape: [1, 240, 320]
+        shape: [1, 240, 320]
+      - key: cam_left_wrist
+        raw_shape: [1, 240, 320]
+        shape: [1, 240, 320]
+      - key: cam_right_wrist
+        raw_shape: [1, 240, 320]
+        shape: [1, 240, 320]
+    action:
+      - key: default
+        raw_shape: 14 # before transform
+        shape: 14 # after transform
+    state:
+      - key: default
+        raw_shape: 14 # before transform
+        shape: 14 # after transform
+  num_frames: 33 # 1 + 4k
+  global_sample_stride: 1
+  action_video_freq_ratio: 4 # 32 action, 9 video frames
+  video_size: [384, 320] # final resize video
+  camera_key: null
+  val_set_proportion: 0.005
+  is_training_set: true
+  emit_action_dim_is_pad: true
+  pretrained_norm_stats: ./data/robotwin2.0_3d/dataset_stats_pooled_rel34.json
+  skip_padding_as_possible: false
+  concat_multi_camera: "tshape_384x320"
+  processor:
+    _target_: flexpi.datasets.lerobot.processors.flexpi_processor.FlexPiProcessor
+    shape_meta: ${data.train.shape_meta}
+    num_obs_steps: ${data.train.num_frames}
+    num_output_cameras: 3
+    action_output_dim: 34
+    proprio_output_dim: 34
+
+    # action & state normalization
+    action_state_transforms:
+      - _target_: flexpi.datasets.lerobot.transforms.relative_joint_action.RelativeJointAction
+        joint_ids: [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+        anchor: "first"
+    use_stepwise_action_norm: False
+    norm_default_mode: q01/q99
+    norm_exception_mode: null
+
+    action_state_merger:
+      _target_: flexpi.datasets.lerobot.transforms.action_state_merger.ScatterToChannels
+      total_dim: 34
+      used_action_channel_ids: [20, 21, 22, 23, 24, 25, 18, 27, 28, 29, 30, 31, 32, 19]
+      used_state_channel_ids:  [20, 21, 22, 23, 24, 25, 18, 27, 28, 29, 30, 31, 32, 19]
+    action_norm_clamp: .inf
+
+    train_transforms:
+      - _target_: flexpi.datasets.lerobot.transforms.image.ToTensor
+      - _target_: torchvision.transforms.Resize
+        size: [240, 320]
+    val_transforms:
+      - _target_: flexpi.datasets.lerobot.transforms.image.ToTensor
+      - _target_: torchvision.transforms.Resize
+        size: [240, 320]
+  text_embedding_cache_dir: ./data/text_embeds_cache_3d
+  context_len: 128
+
+val:
+  _target_: flexpi.datasets.lerobot.robot_video_dataset.RobotVideoDataset
+  depth_codec: x264rgb   # x264rgb (decord fast path, ~1.20× prod throughput) or ffv1 (pyav)
+  # Depth is always decoded at the 9 RGB-anchor frames (video_sample_indices)
+  # — the pointmap stream stays 1:1 with the RGB stream the model trains on.
+  dataset_dirs:
+    - ./data/robotwin2.0_3d/robotwin2.0_3d
+  shape_meta:
+    images:
+      - key: cam_high
+        raw_shape: [3, 240, 320]
+        shape: [3, 240, 320]
+      - key: cam_left_wrist
+        raw_shape: [3, 240, 320]
+        shape: [3, 240, 320]
+      - key: cam_right_wrist
+        raw_shape: [3, 240, 320]
+        shape: [3, 240, 320]
+    depth:
+      - key: cam_high
+        raw_shape: [1, 240, 320]
+        shape: [1, 240, 320]
+      - key: cam_left_wrist
+        raw_shape: [1, 240, 320]
+        shape: [1, 240, 320]
+      - key: cam_right_wrist
+        raw_shape: [1, 240, 320]
+        shape: [1, 240, 320]
+    action:
+      - key: default
+        raw_shape: 14 # before transform
+        shape: 14 # after transform
+    state:
+      - key: default
+        raw_shape: 14 # before transform
+        shape: 14 # after transform
+  num_frames: 33
+  global_sample_stride: 1
+  action_video_freq_ratio: 4 # 32 action, 9 video frames
+  video_size: [384, 320] # final resize video
+  camera_key: null
+  val_set_proportion: 0.005
+  is_training_set: false
+  emit_action_dim_is_pad: ${data.train.emit_action_dim_is_pad}
+  pretrained_norm_stats: ./data/robotwin2.0_3d/dataset_stats_pooled_rel34.json
+  skip_padding_as_possible: false
+  concat_multi_camera: "tshape_384x320"
+  processor:
+    _target_: flexpi.datasets.lerobot.processors.flexpi_processor.FlexPiProcessor
+    shape_meta: ${data.train.shape_meta}
+    num_obs_steps: ${data.train.num_frames}
+    num_output_cameras: 3
+    action_output_dim: 34
+    proprio_output_dim: 34
+
+    # action & state normalization
+    action_state_transforms:
+      - _target_: flexpi.datasets.lerobot.transforms.relative_joint_action.RelativeJointAction
+        joint_ids: [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+        anchor: "first"
+    use_stepwise_action_norm: False
+    norm_default_mode: q01/q99
+    norm_exception_mode: null
+
+    action_state_merger:
+      _target_: flexpi.datasets.lerobot.transforms.action_state_merger.ScatterToChannels
+      total_dim: 34
+      used_action_channel_ids: [20, 21, 22, 23, 24, 25, 18, 27, 28, 29, 30, 31, 32, 19]
+      used_state_channel_ids:  [20, 21, 22, 23, 24, 25, 18, 27, 28, 29, 30, 31, 32, 19]
+    action_norm_clamp: .inf
+
+    train_transforms:
+      - _target_: flexpi.datasets.lerobot.transforms.image.ToTensor
+      - _target_: torchvision.transforms.Resize
+        size: [240, 320]
+    val_transforms:
+      - _target_: flexpi.datasets.lerobot.transforms.image.ToTensor
+      - _target_: torchvision.transforms.Resize
+        size: [240, 320]
+  text_embedding_cache_dir: ./data/text_embeds_cache_3d
+  context_len: 128

@@ -2066,12 +2066,12 @@ class FlexPi(FlexPiBackbone):
         nodes = self.flow_map.inference_nodes(steps, self.device, shift)
         n = self.infer_action_scheduler.num_train_timesteps
         # Accumulate large jumps in fp32, casting only at the network boundary.
-        latents = latents.float()
+        latents = self._zero_padded_action(latents.float())
         for lo, hi in zip(nodes[:-1], nodes[1:]):
             velocity = self._predict_action_grad_safe(
                 latents.to(self.torch_dtype), (lo*n).reshape(1), context, context_mask,
                 cache, mask, video_len, timestep_delta_action=((hi-lo)*n).reshape(1))
-            latents = affine_flow_map(latents, velocity.float(), lo, hi)
+            latents = self._zero_padded_action(affine_flow_map(latents, velocity.float(), lo, hi))
         return latents
 
     def _action_prefill_denoise_loop_body(
@@ -3769,6 +3769,7 @@ class FlexPi(FlexPiBackbone):
                 velocity = predict_streams(self, state, lo.reshape(1), hi.reshape(1), context, context_mask, fuse_flag, active)
                 state = {name: affine_flow_map(value, velocity[name], lo, hi) if name in active else value
                          for name, value in state.items()}
+                state['action'] = self._zero_padded_action(state['action'])
             out = {"action": state['action'][0].detach().float().cpu()}
             if return_stream_latents:
                 out.update({name + '_latents': state[name].detach().float().cpu() for name in active if name != 'action'})
