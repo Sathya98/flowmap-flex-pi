@@ -13,7 +13,7 @@ model:
   flow_map:
     objective: lsd
     learned_time_weighting: true
-    weight_lr_mult: ???
+    weight_lr_mult: 100.0     # 5e-3 at learning_rate 5e-5
     self_diagonal_fraction: 0.75
     time_sampling: inference_grid
     grid_steps: [1, 2]

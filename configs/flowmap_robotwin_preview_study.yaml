@@ -11,7 +11,9 @@ max_steps: null
 num_epochs: 1
 batch_size: 2
 gradient_accumulation_steps: 24
-learning_rate: ???          # open (2026-10-30): the earlier study's 1e-5 adapted an in-domain checkpoint
+# User, 2026-10-30: 5x the earlier study's 1e-5, which adapted an already-RoboTwin checkpoint; the preview
+# has never seen RoboTwin's arms or action statistics. Close to FLUX's 6e-5.
+learning_rate: 5.0e-5
 fused_adamw: true
 num_workers: 4
 log_every: 1
