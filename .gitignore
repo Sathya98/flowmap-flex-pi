@@ -248,7 +248,6 @@ eval_results/
 release_libero_ckpts/
 
 # Local reference clones (each has its own .git; not part of this repo)
-third_party/FastWAM/
 
 
 # NFS silly-rename temp files.
@@ -287,3 +286,6 @@ jvp_kernel_analysis/repos/
 
 # RoboTwin cuRobo build (script/_install.sh clones it here)
 third_party/RoboTwin/envs/curobo/
+
+# git worktrees checked out under the repo (per-branch working copies)
+.worktrees/
