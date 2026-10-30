@@ -59,6 +59,7 @@ class ActionDiT(nn.Module):
         num_layers: int,
         use_gradient_checkpointing: bool = False,
         use_time_delta: bool = False,
+        time_delta_scale: float = 1000.0,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -95,6 +96,11 @@ class ActionDiT(nn.Module):
         # byte-identical to the single-time flow-matching model; `None` when
         # disabled so `embed_time` reduces exactly to the original path.
         self.use_time_delta = bool(use_time_delta)
+        # `timestep_delta` arrives in timestep units (sigma·1000 for every FlexPi stream);
+        # the sinusoid reads it at `time_delta_scale` per unit sigma (FlowMapConfig.delta_scale).
+        if not time_delta_scale > 0:
+            raise ValueError(f"time_delta_scale must be positive, got {time_delta_scale}")
+        self.time_delta_gain = float(time_delta_scale) / 1000.0
         if self.use_time_delta:
             self.time_embedding_delta = nn.Sequential(
                 nn.Linear(freq_dim, hidden_dim),
@@ -274,6 +280,8 @@ class ActionDiT(nn.Module):
                     f"`timestep_delta` shape {tuple(timestep_delta.shape)} must match "
                     f"`timestep` shape {tuple(timestep.shape)}"
                 )
+        if self.time_delta_gain != 1.0:
+            timestep_delta = timestep_delta * self.time_delta_gain
         delta_emb = sinusoidal_embedding_1d(self.freq_dim, timestep_delta).to(emb_dtype)
         # Center the additional conditioning on the diagonal. This preserves
         # the current single-time path, not frozen teacher weights after tuning.

@@ -213,6 +213,15 @@ def create_flexpi(
         flow_map_obj = FlowMapConfig(**flow_map_dict)
     video_dit_config["use_time_delta"] = bool(flow_map_obj.enabled)
     action_dit_config["use_time_delta"] = bool(flow_map_obj.enabled)
+    if flow_map_obj.delta_scale != 1000.0:
+        # The experts' Δ gain assumes timesteps in sigma·1000 units on every stream.
+        for name, scheduler in (("video", video_scheduler), ("action", action_scheduler),
+                                ("dino", dino_scheduler), ("pointmap", pointmap_scheduler)):
+            n = (scheduler or {}).get("num_train_timesteps", 1000)
+            if int(n) != 1000:
+                raise ValueError(f"flow_map.delta_scale needs num_train_timesteps 1000; {name} has {n}")
+        video_dit_config["time_delta_scale"] = flow_map_obj.delta_scale
+        action_dit_config["time_delta_scale"] = flow_map_obj.delta_scale
 
     return FlexPi.from_wan22_pretrained(
         enable_pointmap=bool(enable_pointmap),

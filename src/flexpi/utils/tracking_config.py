@@ -13,7 +13,8 @@ def tracking_config(cfg):
         'model.flow_map.strip_width', 'model.flow_map.grid_steps', 'model.flow_map.strip_width_start',
         'model.flow_map.strip_anneal_updates', 'model.flow_map.uniform_jump_from_update',
         'model.flow_map.distill_ema', 'model.flow_map.ema_decays',
-        'model.flow_map.distill_learned_time_weighting',
+        'model.flow_map.distill_learned_time_weighting', 'model.flow_map.learned_time_weighting',
+        'model.flow_map.delta_scale', 'model.flow_map.weight_lr_mult',
     )
     result = {}
     for field in fields:

@@ -23,6 +23,17 @@ class FlowMapConfig(FlowMapObjectiveConfig):
     initialization: str = "pretrained"  # random resets denoisers, not frozen encoders
     rank: int = 16
     lora_alpha: float = 16.0
+    # The Δ embedding's sinusoid input per unit sigma of Δ = t − s. 1000 is FlexPi's
+    # timestep scale (every stream's num_train_timesteps) and what every run before
+    # 2026-10-30 trained; 10 cuts d emb/dΔ, which the map objectives differentiate
+    # through, 100× (notes/diffsynth-lsd-instability-analysis.md, F1). Saved with the
+    # checkpoint: a trained Δ path cannot be read at another scale.
+    delta_scale: float = 1000.0
+    # The learned time loss weight's lr as a multiple of learning_rate, in its own
+    # optimizer group without weight decay; 1 keeps it in the model's single group
+    # (the earlier runs). Self-distillation, or distillation with
+    # distill_learned_time_weighting.
+    weight_lr_mult: float = 1.0
 
     def __post_init__(self):
         super().__post_init__()
@@ -41,3 +52,11 @@ class FlowMapConfig(FlowMapObjectiveConfig):
             raise ValueError(f"Invalid rank: {self.rank}")
         if not math.isfinite(float(self.lora_alpha)) or self.lora_alpha <= 0:
             raise ValueError("lora_alpha must be finite and positive")
+        for name in ("delta_scale", "weight_lr_mult"):
+            value = float(getattr(self, name))
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+            setattr(self, name, value)
+        if self.weight_lr_mult != 1.0 and not self.uses_time_weighting:
+            raise ValueError("weight_lr_mult needs the learned time loss weight (learned_time_weighting for "
+                             "self-distillation, distill_learned_time_weighting otherwise)")

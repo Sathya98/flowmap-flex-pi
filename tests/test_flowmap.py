@@ -25,14 +25,15 @@ from flexpi.models.helpers.flex_joint import FlexJointConfig
 
 def tiny_model(streams=('action',), objective='lsd', mode='full', pointmap=True, dtype=torch.float32, **flow_options):
     a = ActionDiT(hidden_dim=64, action_dim=8, ffn_dim=128, text_dim=16, freq_dim=16,
-                  eps=1e-6, num_heads=2, attn_head_dim=32, num_layers=2, use_time_delta=True)
+                  eps=1e-6, num_heads=2, attn_head_dim=32, num_layers=2, use_time_delta=True,
+                  time_delta_scale=flow_options.get('delta_scale', 1000.0))
     v = WanVideoDiT(hidden_dim=64, in_dim=4, out_dim=4, ffn_dim=128, text_dim=16,
                     freq_dim=16, eps=1e-6, patch_size=(1,2,2), num_heads=2,
                     attn_head_dim=32, num_layers=2, has_image_input=False,
                     seperated_timestep=True, require_vae_embedding=False,
                     require_clip_embedding=False, fuse_vae_embedding_in_latents=True,
                     video_attention_mask_mode='first_frame_causal',
-                    use_time_delta=True)
+                    use_time_delta=True, time_delta_scale=flow_options.get('delta_scale', 1000.0))
     mot = MoT({'video':v, 'action':a}, mot_checkpoint_mixed_attn=True,
               hbridge_enabled=True, hbridge_bottom_ratio=.5, hbridge_top_ratio=0.)
     vae = nn.Identity()

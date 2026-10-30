@@ -79,6 +79,26 @@ as well as the weighted objective: the latter can be negative and is not by
 itself evidence of improving predictions. Disable only as an explicit ablation
 with `learned_time_weighting=false`.
 
+Two stability knobs, carried over from the diffsynth WM and FLUX ports
+(`../notes/diffsynth-lsd-instability-analysis.md`), both off by default so
+earlier runs and checkpoints are unchanged:
+- `delta_scale` (default 1000): the Δ embedding's sinusoid input per unit
+  sigma. 1000 is FlexPi's timestep scale and what every run before 2026-10-30
+  used; 10 cuts the embedding's derivative in Δ, which LSD and LMD
+  differentiate through, 100×. On the diffsynth WM, scale 10 alone did not stop
+  every spike; the calm run (`screen_s10_learned_wlr_e1`) combined it with the
+  learned weight at its own lr (next knob). Δ = 0 (the diagonal) is identical at
+  every scale. Checkpoints save it in `flow_map`, and `load_checkpoint` refuses
+  a trained Δ path at another scale (no key means 1000).
+- `weight_lr_mult` (default 1): the learned time loss weight in its own AdamW
+  group at `learning_rate × weight_lr_mult`, without weight decay (logged as
+  `lr_weight`). It needs the learned weight (`learned_time_weighting` for
+  self-distillation, `distill_learned_time_weighting` for LMD). The calm
+  diffsynth and FLUX runs gave the weight an absolute lr of 5e-3 to 6e-3, which
+  at FlexPi's `learning_rate` 1e-5 is a multiplier of 500. Warmup and cosine
+  scale this group too, but the cosine floor is the shared absolute `eta_min`
+  (1% of `learning_rate`).
+
 Self-distillation, and external distillation with `distill_ema=true`, maintain
 CPU FP32 evaluation EMAs at 0.999 and 0.9999. Full
 training state includes `flowmap_ema.pt`; inference files are under

@@ -157,8 +157,7 @@ class Wan22Trainer:
         self._load_initial_weights_before_prepare()
         self._prepare_flowmap_teacher()
         self._apply_dit_only_train_mode(self.model)
-        trainable_params = [p for p in self.model.parameters() if p.requires_grad]
-        self.optimizer = self._build_optimizer(trainable_params)
+        self.optimizer = self._build_optimizer(self._optimizer_param_groups(self.model))
         
         self.train_loader = self._build_loader(self.train_dataset, worker_init_fn=worker_init_fn)
         total_train_steps = self._estimate_total_train_steps()
@@ -247,12 +246,45 @@ class Wan22Trainer:
         object.__setattr__(model, "flow_map_teacher", teacher)
         logger.info("Frozen flow-matching teacher: %s", path)
 
+    def _optimizer_param_groups(self, model):
+        """The trainable parameters, or with flow_map.weight_lr_mult != 1 two AdamW groups: the
+        model (group 0, the logged lr) and the learned time loss weight at lr * weight_lr_mult
+        without weight decay (last; `lr_weight`). Warmup and cosine scale both groups, but the
+        cosine's floor is the shared absolute eta_min (1% of learning_rate)."""
+        trainable = [p for p in model.parameters() if p.requires_grad]
+        flow = getattr(model, "flow_map", None)
+        if flow is None or not flow.enabled or flow.weight_lr_mult == 1.0:
+            return trainable
+        weight = getattr(model, "flow_map_loss_weight", None)
+        if weight is None:
+            raise ValueError("flow_map.weight_lr_mult is set but the model has no learned time loss weight")
+        weight_ids = {id(p) for p in weight.parameters()}
+        if not weight_ids or not all(p.requires_grad for p in weight.parameters()):
+            raise ValueError("The learned time loss weight must be trainable to get its own lr group")
+        return [
+            {"params": [p for p in trainable if id(p) not in weight_ids]},
+            {"params": [p for p in trainable if id(p) in weight_ids],
+             "lr": self.learning_rate * flow.weight_lr_mult, "weight_decay": 0.0},
+        ]
+
+    def _weight_group_lr(self):
+        """The learned loss weight's current lr when it has its own group, else None."""
+        flow = getattr(self.accelerator.unwrap_model(self.model), "flow_map", None)
+        if flow is None or not flow.enabled or flow.weight_lr_mult == 1.0:
+            return None
+        return float(self.optimizer.param_groups[-1]["lr"])
+
     def _build_optimizer(self, trainable_params):
         adam_betas = tuple(getattr(self.cfg, "adam_betas", [0.9, 0.95]))
         logger.info(
             "Using AdamW optimizer: lr=%.2e wd=%.2e betas=%s",
             self.learning_rate, self.weight_decay, adam_betas,
         )
+        if trainable_params and isinstance(trainable_params[0], dict):
+            for i, group in enumerate(trainable_params):
+                logger.info("  AdamW group %d: %d params, lr=%.2e wd=%.2e", i,
+                            sum(p.numel() for p in group["params"]), group.get("lr", self.learning_rate),
+                            group.get("weight_decay", self.weight_decay))
         return torch.optim.AdamW(
             trainable_params,
             lr=self.learning_rate,
@@ -1942,6 +1974,9 @@ class Wan22Trainer:
                     _st_phase("memory_gather")
 
                     current_lr = float(self.optimizer.param_groups[0]["lr"])
+                    weight_lr = self._weight_group_lr()
+                    if weight_lr is not None:
+                        update_stats['lr_weight'] = weight_lr
 
                     if self.log_every > 0 and self.global_step % self.log_every == 0 and self.accelerator.is_main_process:
                         eta_str, steps_per_sec = self._estimate_eta()
@@ -2001,6 +2036,7 @@ class Wan22Trainer:
                             "train/loss": global_loss,
                             "train/grad_norm": global_grad_norm,
                             "train/lr": current_lr,
+                            **({"train/lr_weight": weight_lr} if weight_lr is not None else {}),
                             "performance/steps_per_sec": steps_per_sec,
                             "performance/instantaneous_steps_per_sec": inst_steps_per_sec,
                             "performance/samples_per_sec": samples_per_sec,

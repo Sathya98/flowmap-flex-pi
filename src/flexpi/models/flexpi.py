@@ -2589,6 +2589,11 @@ class FlexPi(FlexPiBackbone):
                     expected, actual = tuple(expected), tuple(actual)
                 if expected != actual:
                     raise ValueError(f"Flow-map checkpoint {key} mismatch: saved={expected}, configured={actual}")
+            # Checkpoints from before delta_scale existed trained their Δ path at 1000.
+            saved_scale = float(saved_flow.get("delta_scale", 1000.0))
+            if saved_scale != self.flow_map.delta_scale:
+                raise ValueError(f"Flow-map checkpoint trained its Δ embedding at delta_scale {saved_scale}; "
+                                 f"configured {self.flow_map.delta_scale} would read it at the wrong scale")
         if hasattr(self, "flow_map_loss_weight"):
             if "flow_map_loss_weight" in payload:
                 self.flow_map_loss_weight.load_state_dict(payload["flow_map_loss_weight"])
