@@ -187,3 +187,48 @@ def test_continuation_gate_requires_checkpoint_progress_and_previews(tmp_path):
     (tmp_path/'preview_4_rank_003.mp4').unlink()
     with pytest.raises(ValueError,match='Missing preview video'):
         module.validate_segment(tmp_path,minimum_bytes=1)
+
+
+def _segment_without_ema(root, flow_map):
+    """A step-2 segment with full state, weights, metrics and previews but no EMA files."""
+    OmegaConf.save(OmegaConf.create(dict(model=dict(flow_map=flow_map))), root/'prepared_config.yaml')
+    state=root/'checkpoints/state/step_000002';state.mkdir(parents=True)
+    (state/'trainer_state.json').write_text(json.dumps(dict(global_step=2,max_steps=4089)))
+    tag=state/'pytorch_model';tag.mkdir()
+    (tag/'mp_rank_00_model_states.pt').write_bytes(b'x')
+    (state/'scheduler.bin').write_bytes(b'x')
+    for rank in range(4):
+        (state/f'random_states_{rank}.pkl').write_bytes(b'x')
+        (tag/f'zero_pp_rank_{rank}_mp_rank_00_optim_states.pt').write_bytes(b'x')
+    weights=root/'checkpoints/weights';weights.mkdir(parents=True)
+    (weights/'step_000002.pt').write_bytes(b'x')
+    (root/'segment_status.json').write_text(json.dumps(dict(step=2,max_steps=4089,complete=False,state_path=str(state))))
+    with (root/'train_update_metrics.jsonl').open('w') as f:
+        for step in (1,2):f.write(json.dumps(dict(step=step,examples=192,grad_norm=1.,learning_rate=1e-7,
+            metrics={'loss':{'mean':.1,'microbatch_min':.05,'microbatch_max':.2}}))+'\n')
+    with (root/'preview_metrics.jsonl').open('w') as f:
+        for nfe in (1,2,4):
+            for rank in range(4):(root/f'preview_{nfe}_rank_{rank:03d}.mp4').write_bytes(b'x')
+            f.write(json.dumps(dict(step=2,nfe=nfe,has_pointmap=True,dino_mse=.5,val_loss=.1,
+                video_path=str(root/f'preview_{nfe}_rank_000.mp4')))+'\n')
+
+
+def test_continuation_gate_needs_ema_only_when_the_run_keeps_one(tmp_path):
+    spec=importlib.util.spec_from_file_location('run_state',Path(__file__).resolve().parents[1]/'scripts/flowmap_run_state.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    # The FM baseline arm (flow_map disabled) keeps no flow-map EMA: it validates without one.
+    fm=tmp_path/'fm';fm.mkdir()
+    _segment_without_ema(fm,dict(enabled=False,objective='lsd',ema_decays=[0.995]))
+    assert not module.uses_ema(fm)
+    assert module.validate_segment(fm,minimum_bytes=1)['step']==2
+    # Self-distillation keeps one: the same segment without EMA files is refused.
+    lsd=tmp_path/'lsd';lsd.mkdir()
+    _segment_without_ema(lsd,dict(enabled=True,objective='lsd',ema_decays=[0.995]))
+    assert module.uses_ema(lsd)
+    with pytest.raises(ValueError,match='EMA updates'):
+        module.validate_segment(lsd,minimum_bytes=1)
+    # LMD keeps one only with distill_ema.
+    lmd=tmp_path/'lmd';lmd.mkdir()
+    _segment_without_ema(lmd,dict(enabled=True,objective='lmd',ema_decays=[0.995],distill_ema=False))
+    assert not module.uses_ema(lmd)
+    assert module.validate_segment(lmd,minimum_bytes=1)['step']==2

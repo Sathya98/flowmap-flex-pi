@@ -29,6 +29,18 @@ def ema_decays(root):
     return tuple(float(d) for d in decays) if decays is not None else (.999, .9999)
 
 
+def uses_ema(root):
+    """Whether the run keeps flow-map EMAs (FlowMapObjectiveConfig.uses_ema on its frozen config).
+    A plain FM fine-tune (flow_map.enabled false) has none; no config means the legacy LMD recipe (yes)."""
+    config = root/'prepared_config.yaml'
+    if not config.is_file():
+        return True
+    from omegaconf import OmegaConf
+    flow = OmegaConf.select(OmegaConf.load(config), 'model.flow_map')
+    if flow is None or not flow.get('enabled', False):
+        return False
+    self_distillation = flow.get('objective') in ('lsd', 'esd', 'psd_m', 'psd_u')
+    return bool(flow.get('ema_decays', (.999, .9999))) and (self_distillation or bool(flow.get('distill_ema', False)))
 def validate_segment(root, initial_step=0, minimum_bytes=1_000_000_000):
     status=json.loads((root/'segment_status.json').read_text())
     step=int(status['step']); horizon=int(status['max_steps'])
@@ -36,8 +48,9 @@ def validate_segment(root, initial_step=0, minimum_bytes=1_000_000_000):
         raise ValueError('Segment must make progress within the planned horizon')
     state=in_run(root,status['state_path'])
     progress=json.loads((state/'trainer_state.json').read_text())
+    ema=uses_ema(root)
     if (progress['global_step'] != step or progress.get('max_steps') != horizon
-            or not progress.get('flowmap_ema_updates', 0)):
+            or (ema and not progress.get('flowmap_ema_updates', 0))):
         raise ValueError('Checkpoint progress or EMA updates are missing')
     # The full state, not the exported model weights, makes a run resumable.
     tag=state/'pytorch_model'
@@ -48,8 +61,10 @@ def validate_segment(root, initial_step=0, minimum_bytes=1_000_000_000):
             state/f'random_states_{rank}.pkl' for rank in range(4)]:
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f'Missing full training state: {path}')
-    required=[root/f'checkpoints/weights/step_{step:06d}.pt', state/'flowmap_ema.pt']
-    required += [root/f'checkpoints/weights/ema_{d}/step_{step:06d}.pt' for d in ema_decays(root)]
+    required=[root/f'checkpoints/weights/step_{step:06d}.pt']
+    if ema:
+        required += [state/'flowmap_ema.pt']
+        required += [root/f'checkpoints/weights/ema_{d}/step_{step:06d}.pt' for d in ema_decays(root)]
     for path in required:
         if not path.is_file() or path.stat().st_size < minimum_bytes:
             raise ValueError(f'Missing/incomplete checkpoint: {path}')

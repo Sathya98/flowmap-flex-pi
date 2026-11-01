@@ -7,7 +7,11 @@ defaults:
   - flowmap_robotwin_preview_base
   - _self_
 output_dir: ${oc.env:FLOWMAP_RUN_DIR,./runs/flowmap_preview/robotwin_preview_manual}
-max_steps: null
+# One epoch, spelled as updates because the segment launcher plans its horizon from max_steps:
+# ceil(ceil(784,973 windows / (2 x 4 GPUs)) / 24) = ceil(98,122 / 24) = 4,089, the count the trainer
+# derives for num_epochs 1 (the uniform sampler's epoch is the whole dataset). The last update reads
+# 115 windows of a second, reshuffled pass.
+max_steps: 4089
 num_epochs: 1
 batch_size: 2
 gradient_accumulation_steps: 24

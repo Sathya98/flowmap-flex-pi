@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=fm-libero-lmd-full
-#SBATCH --account=gus25006
+#SBATCH --account=gus26036
 #SBATCH --partition=gpu_h100
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
