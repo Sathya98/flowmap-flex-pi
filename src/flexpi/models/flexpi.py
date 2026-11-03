@@ -431,6 +431,12 @@ class FlexPi(FlexPiBackbone):
         x = dino_features.squeeze(-1).permute(0, 2, 3, 1).reshape(
             dino_features.shape[0], -1, self.dino_dim
         )
+        # DINO keeps its encoder dtype (float32) through build_inputs and the latent
+        # cache, so the noise and targets stay float32. Under native autocast the
+        # weights are float32 too; under DeepSpeed bf16 they are bf16 and autocast is
+        # off (accelerate disables native AMP for DeepSpeed), so cast at the input.
+        # A no-op whenever the dtypes already match (flow-map paths, autocast runs).
+        x = x.to(self.dino_embedder.weight.dtype)
         x = self.dino_feature_norm(x)
         return self.dino_embedder(x)
 
