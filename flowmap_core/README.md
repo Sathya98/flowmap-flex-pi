@@ -27,6 +27,7 @@ pytest flowmap_core/tests            # CPU, torch-only; FlexPi imports are block
 | `step_profile` | `trace_summary` (GPU busy vs wall from a chrome trace), `SyncSites` (host-sync call sites), `write_report`. |
 | `deepspeed_compat` | ZeRO-1/2 hook-count patch for DeepSpeed 0.18.0–0.18.6 (a no-op from 0.18.7). Env switch keeps its FlexPi name, `FLEXPI_DS_HOOK_COUNT_CACHE=0`. |
 | `graphs` | `CapturedStep`: CUDA-graph capture/replay of a whole microstep (forward with JVPs, loss, backward; grads accumulate into `.grad`), `guard`/`keep_alive`/`check` for frozen content-dependent decisions (the fused JVP's mask plans). 2.2× per microstep at mb1 on FlexPi. |
+| `video_metrics` | Frame and video metrics shared by every eval: `FrameMetrics` (PSNR, SSIM, LPIPS-AlexNet), `Detectors` (FID/KID Inception pool3 per frame; FVD/KVD I3D per 16-frame clip, `CLIPS`), `frechet_distance` / `feature_distance` / `frechet_equal_size`, `kernel_distance` / `kernel_distance_blocked` (same-episode pairs left out), feature files (`save`/`load`/`truncate`), `pooled_distances` over episodes, `horizon_bins` + `pixel_bins` (metrics per bin of predicted frames). Ported from the diffsynth WM eval; weights sha256-checked from `$FLOWMAP_METRIC_WEIGHTS` (default `faster-wams/tools/metric_weights`). Extras: `pip install -e flowmap_core[metrics]`. |
 | `latent_store` | `ArrayStore` (memory-mapped, sparse-preallocated, resumable `.npy` cache with a manifest), `to_numpy`/`from_numpy`/`load` (bf16 as int16), `select_windows`, `fingerprint_diff`. |
 
 ## What a model integration provides
