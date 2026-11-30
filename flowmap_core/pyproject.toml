@@ -13,6 +13,8 @@ dependencies = ["torch>=2.7"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+# video_metrics: LPIPS, SSIM, FID/KID (Inception), FVD/KVD (I3D TorchScript); weights in tools/metric_weights
+metrics = ["numpy", "lpips==0.1.4", "pytorch-fid==0.3.0", "scikit-image"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
