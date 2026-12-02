@@ -1,0 +1,41 @@
+{
+    "full_description": "move the three blocks to the center of the table and arrange them in a row by size, in any order of placement",
+    "schema": "{A} notifies the large block, {B} notifies the medium block, {C} notifies the small block",
+    "preference": "num of words should not exceed 15. Degree of detail avg 8",
+    "seen": [
+        "Move {A}, {B}, and {C} to the center and align.",
+        "Shift {A}, {B}, and {C} to the center and align by size.",
+        "Relocate {A}, {B}, and {C} to the center and arrange them by size.",
+        "Move {A}, {B}, and {C} to the center, arranging them by size.",
+        "Put {A}, {B}, and {C} in the center by size.",
+        "Using your tools, align {A}, {B}, {C} by size in the center.",
+        "Arrange {A}, {B}, and {C} by size at the center.",
+        "Shift {A}, {B}, and {C} to the table's center and sort by size.",
+        "Arrange {A}, {B} and {C} in a row by size, {B} in the middle.",
+        "Make a row of {A}, {B} and {C} sorted by size.",
+        "Line up {A}, {B} and {C} by size at the center of the table.",
+        "Put {C}, {A} and {B} in a row by size.",
+        "Place {B}, {C} and {A} in a size-sorted row at the center.",
+        "Form a row with {A} at one end, {B} in the middle and {C} at the other end.",
+        "Sort {A}, {B} and {C} by size into a row.",
+        "Set {C}, {B} and {A} in a row ranked by size.",
+        "Move {B}, {A} and {C} to the center and line them up by size.",
+        "Build a row of {A}, {B} and {C} with {B} between {A} and {C}.",
+        "Line {C}, {B} and {A} up by size.",
+        "Gather {A}, {B} and {C} at the center, ranked by size.",
+        "Lay out {B}, {C} and {A} by size in a straight row.",
+        "Align {C}, {A} and {B} in a row according to size.",
+        "Put {A}, {B} and {C} side by side in a row by size.",
+        "Center {A}, {B} and {C} and rank them by size in a row."
+    ],
+    "unseen": [
+        "Place {A}, {B}, and {C} at the table center.",
+        "Move {A}, {B}, and {C} to the table center.",
+        "Move {A}, {B}, and {C} to the center table.",
+        "Arrange {A}, {B} and {C} in a row by size.",
+        "Line up {B}, {A} and {C} by size.",
+        "Sort {C}, {B} and {A} into a row by size.",
+        "Put {A}, {B} and {C} in a size-ranked row.",
+        "Place {C}, {A} and {B} by size at the center."
+    ]
+}

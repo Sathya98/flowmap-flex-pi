@@ -1,0 +1,38 @@
+{
+    "full_description": "move the red, green and blue blocks to the center of the table and stack them into one tower, in any order",
+    "schema": "{A} notifies the red block, {B} notifies the green block, {C} notifies the blue block",
+    "preference": "num of words should not exceed 20. Degree of detail avg 8",
+    "seen": [
+        "Stack {A}, {B} and {C} into one tower, in any order.",
+        "Stack {B}, {C} and {A} into a single stack.",
+        "Pile {C}, {A} and {B} on top of each other.",
+        "Build a tower out of {A}, {C} and {B}.",
+        "Make one stack from {B}, {A} and {C}.",
+        "Put {C}, {B} and {A} on top of each other at the center.",
+        "Move {A}, {B} and {C} to the center and stack them in any order.",
+        "Stack {B}, {A} and {C} at the center of the table.",
+        "Gather {C}, {A} and {B} into one stack.",
+        "Stack the three blocks {A}, {B} and {C} into one pile.",
+        "Combine {A}, {C} and {B} into a single tower.",
+        "Stack {C}, {B} and {A} in any order.",
+        "Form a tower with {B}, {C} and {A}.",
+        "Place {A}, {B} and {C} on top of each other, any order.",
+        "Bring {B}, {A} and {C} together into one stack.",
+        "Build a three-block stack from {C}, {A} and {B}.",
+        "Stack {A}, {C} and {B} at the table's center.",
+        "Pile up {B}, {C} and {A} at the center.",
+        "Make a tower of {C}, {B} and {A}, any block at the bottom.",
+        "Put {A}, {B} and {C} into one stack.",
+        "Arrange {C}, {A} and {B} as a single stack.",
+        "Collect {A}, {C} and {B} into one stack."
+    ],
+    "unseen": [
+        "Move {A}, {B}, and {C} to the table's center and stack them.",
+        "Stack {C}, {A} and {B} into one tower.",
+        "Pile {A}, {B} and {C} on top of each other.",
+        "Build a single stack from {B}, {C} and {A}.",
+        "Stack {B}, {A} and {C} in any order.",
+        "Put {C}, {B} and {A} into one stack.",
+        "Make a tower out of {A}, {C} and {B}."
+    ]
+}

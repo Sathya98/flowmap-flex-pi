@@ -24,9 +24,22 @@ VARIANTS = {  # task -> placeholders of info["info"]
     "handover_block_or_direct": set(),
     "move_can_pot_sides": {"A", "B"},
     "blocks_ranking_rgb_anyorder": {"A", "B", "C"},
+    # second batch (2026-12-02)
+    "place_burger_fries_anyorder": {"A", "B", "C"},
+    "place_cans_plasticbox_anyorder": {"A", "B", "C"},
+    "place_dual_shoes_anyorder": {"A", "B"},
+    "place_a2b_either": {"A", "B"},
+    "handover_mic_either": {"A"},
+    "stack_bowls_two_anyorder": {"A", "B"},
+    "stack_bowls_three_anyorder": {"A"},
+    "blocks_ranking_size_anyorder": {"A", "B", "C"},
+    "stack_blocks_three_anyorder": {"A", "B", "C"},
 }
 BANNED = re.compile(r"(?-i:\{[a-z]\})|\bleft\b|\bright\b|\bbeside\b|\bfirst\b|\bthen\b|\bsequential|one by one|"
                     r"\bbefore\b|\bafter\b|\bhand ?over\b|\bpass\b", re.I)
+# handover_mic_either: the handover is the goal, so only there "hand over" / "pass" are allowed
+BANNED_HANDOVER = re.compile(BANNED.pattern.replace(r"|\bhand ?over\b|\bpass\b", ""), re.I)
+BANNED_FOR = {"handover_mic_either": BANNED_HANDOVER}
 
 
 def _load(path, name):
@@ -100,7 +113,7 @@ def test_instruction_templates(task):
     d = json.load(open(RT / "description" / "task_instruction" / f"{task}.json"))
     assert len(d["seen"]) >= 20 and len(d["unseen"]) >= 6
     for t in d["seen"] + d["unseen"]:
-        assert not BANNED.search(t), (task, t)
+        assert not BANNED_FOR.get(task, BANNED).search(t), (task, t)
         assert set(re.findall(r"\{([^}]+)\}", t)) == VARIANTS[task], (task, t)
 
 

@@ -1,0 +1,39 @@
+{
+    "full_description": "stack the three bowls on top of each other, in any order",
+    "schema": "{A} notifies the bowls (all three are the same model)",
+    "preference": "num of words should not exceed 15. Degree of detail avg 5",
+    "seen": [
+        "Grab {A}, arrange them vertically.",
+        "Lift each {A} and stack them together neatly.",
+        "Arrange {A} one on top of another.",
+        "Arrange all three {A} into a vertical stack.",
+        "Use arms to stack each {A} carefully.",
+        "Pick up each {A} and set them one over another.",
+        "Stack all three {A} by placing one on top of another.",
+        "Stack the three copies of {A} on top of each other.",
+        "Pile up the three copies of {A}.",
+        "Nest the three copies of {A} into one stack.",
+        "Gather the three copies of {A} into a single stack.",
+        "Make one tower out of the three copies of {A}.",
+        "Stack all bowls identical to {A} into one tower.",
+        "Build a stack from the bowls that match {A}.",
+        "Put the bowls like {A} one inside another.",
+        "Stack every bowl that looks like {A} at the center.",
+        "Combine the three copies of {A} into a single stack.",
+        "Nest all three bowls like {A} together.",
+        "Stack the three bowls like {A} in any order.",
+        "Stack the bowls matching {A} into one pile.",
+        "Stack the bowls like {A} into one stack at the center.",
+        "Put all three copies of {A} into one nested stack."
+    ],
+    "unseen": [
+        "Pile the three copies of {A} into one stack.",
+        "Stack the bowls like {A} into a single tower.",
+        "Nest every bowl like {A} into one stack.",
+        "Put the three copies of {A} on top of each other.",
+        "Form one stack from the bowls matching {A}.",
+        "Stack all copies of {A} together.",
+        "Nest the three bowls like {A} at the center.",
+        "Stack every copy of {A} into one pile."
+    ]
+}

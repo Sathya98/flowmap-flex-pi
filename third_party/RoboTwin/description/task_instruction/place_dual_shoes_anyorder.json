@@ -1,0 +1,41 @@
+{
+    "full_description": "use both arms to pick up the two shoes and put them in the shoebox, tips facing the same way, placing them in either order",
+    "schema": "{A} notifies one shoe (use 'two {A}' or 'a pair of {A}'), {B} notifies the shoebox",
+    "preference": "num of words should not exceed 15",
+    "seen": [
+        "Put two {A} into {B}, tips pointing the same way.",
+        "Pick up two {A} and set them in {B}, toes aligned.",
+        "Place a pair of {A} in {B}, tips facing the same way.",
+        "Use both arms to put two {A} into {B}, tips aligned.",
+        "Move two {A} into {B}, toes pointing the same direction.",
+        "Grab both {A} and put them into {B}, tips aligned.",
+        "Set two {A} in {B} side by side, toes facing one way.",
+        "Put a pair of {A} into {B}, tips facing one direction.",
+        "Lift two {A} and lay them in {B}, tips aligned.",
+        "Place two {A} neatly in {B}, toes pointing the same way.",
+        "Use both arms to place a pair of {A} in {B}, tips aligned.",
+        "Put both {A} in {B}, toes the same way.",
+        "Transfer two {A} into {B}, tips facing one direction.",
+        "Store a pair of {A} in {B}, tips aligned.",
+        "Pack two {A} into {B} with their tips facing the same way.",
+        "Pick up both {A} and place them in {B}, toes aligned.",
+        "Arrange two {A} in {B} side by side, tips the same way.",
+        "Lay a pair of {A} in {B}, toes pointing one way.",
+        "With both arms, move two {A} into {B}, tips aligned.",
+        "Grab two {A} and set them in {B}, tips facing the same way.",
+        "Put two {A} lengthwise into {B}, tips facing the same way.",
+        "Drop a pair of {A} into {B}, toes aligned.",
+        "Place both {A} into {B} side by side, tips aligned.",
+        "Collect two {A} and put them in {B}, toes aligned."
+    ],
+    "unseen": [
+        "Put a pair of {A} in {B}, toes facing the same way.",
+        "Place two {A} into {B}, tips aligned.",
+        "Use both arms to set two {A} in {B}, toes aligned.",
+        "Move both {A} into {B}, tips pointing one way.",
+        "Grab two {A} and lay them in {B}, toes the same way.",
+        "Pick up a pair of {A} and place them in {B}, tips aligned.",
+        "Set two {A} side by side in {B}, tips facing one way.",
+        "Store both {A} in {B}, toes pointing the same direction."
+    ]
+}

@@ -105,3 +105,13 @@ place_empty_cup_sides: 500
 handover_block_or_direct: 500
 move_can_pot_sides: 300
 blocks_ranking_rgb_anyorder: 600
+# second batch of bimodal variants (2026-12-02): the base task's limit
+place_burger_fries_anyorder: 500
+place_cans_plasticbox_anyorder: 800
+place_dual_shoes_anyorder: 300
+place_a2b_either: 400
+handover_mic_either: 300
+stack_bowls_two_anyorder: 600
+stack_bowls_three_anyorder: 900
+blocks_ranking_size_anyorder: 600
+stack_blocks_three_anyorder: 800
