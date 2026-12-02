@@ -20,6 +20,8 @@ eval_video: false
 keep_last_n_states: 1
 keep_last_n_weights: 1
 mixed_precision: bf16
+# Every flow-map run clipped at 1.0 (train.yaml's default until upstream 84d9c5b made it null).
+max_grad_norm: 1.0
 seed: 42
 wandb:
   enabled: false

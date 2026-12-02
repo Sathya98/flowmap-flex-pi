@@ -1,0 +1,60 @@
+# RoboTwin 2.0 (50 tasks) flow-map base, initialised from flex-pi/flexpi-pretrain-preview
+# (task robotwin34_preview_3cam_384: the robotwin34 data preset and the preview's geometry).
+# The latent cache is built from this config; study configs inherit it and set the budget
+# and the objective. Unlike flowmap_robotwin_base (the released RoboTwin checkpoint), no
+# legacy geometry is pinned: the preview trained the task recipe's uniform T layout.
+defaults:
+  - train
+  - override task: robotwin34_preview_3cam_384
+  - _self_
+
+output_dir: ./runs/flowmap_preview/robotwin_${oc.env:SLURM_JOB_ID,manual}
+resume: null
+batch_size: 1
+gradient_accumulation_steps: 1
+num_workers: 2
+learning_rate: 1.0e-5
+max_steps: 50
+log_every: 1
+save_every: 0
+eval_every: 0
+eval_video: false
+keep_last_n_states: 1
+keep_last_n_weights: 1
+mixed_precision: bf16
+# Every flow-map run clipped at 1.0 (train.yaml's default until upstream 84d9c5b made it null).
+max_grad_norm: 1.0
+seed: 42
+wandb:
+  enabled: false
+
+data:
+  train:
+    # Train on every episode (previews only, as in the earlier RoboTwin study), so the
+    # latent cache covers them all.
+    val_set_proportion: 0.0
+  val:
+    val_set_proportion: 0.0
+
+model:
+  joint_video: true
+  joint_dino: true
+  joint_pointmap: true
+  flex_joint:
+    enabled: false
+  flow_map:
+    enabled: true
+    objective: lsd
+    lmd_teacher_gradient: detached
+    distill_learned_time_weighting: false
+    distill_ema: false
+    mode: full
+    initialization: pretrained
+    streams: [action, video, dino, pointmap]
+    teacher_checkpoint: null
+    teacher_steps: 4
+    strip_width: 1.0
+    schedule_shift: 1.0
+    num_inference_steps: 2
+    # The two stability fixes (docs/FLOW_MAPS.md, ../notes/flexpi-preview-lsd.md §3).
+    delta_scale: 10.0

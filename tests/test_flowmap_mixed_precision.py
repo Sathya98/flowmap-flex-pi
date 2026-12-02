@@ -80,3 +80,22 @@ def test_fulljoint_bfloat16_lmd_forward_backward(fp32_norm):
     for expert in (model.video_expert,model.action_expert):
         assert expert.time_embedding_delta[-1].weight.grad.norm()>0
     assert all(p.grad is None for p in teacher.parameters())
+
+
+def test_plain_fm_loss_with_deepspeed_bf16_weights_and_float32_dino():
+    # DeepSpeed bf16 casts every weight to bf16 and accelerate's autocast is off under
+    # DeepSpeed, while DINO keeps its float32 encoder dtype through build_inputs and the
+    # latent cache (action and the visual latents arrive in the model dtype). The plain FM
+    # loss fed that float32 DINO into the bf16 DINO LayerNorm (preview FM arm, job 28812863).
+    torch.manual_seed(0)
+    model=tiny_model(streams=('action','video','dino','pointmap')).bfloat16()
+    model.flow_map.enabled=False
+    model.flex_joint.enabled=False
+    sample=batch(dtype=torch.bfloat16)
+    sample['dino_features']=sample['dino_features'].float()
+    loss,_=model.training_loss(sample)
+    loss.backward()
+    assert torch.isfinite(loss)
+    gradients=[p.grad for p in model.parameters() if p.grad is not None]
+    assert gradients and all(torch.isfinite(g).all() for g in gradients)
+    assert model.dino_embedder.weight.grad.norm()>0

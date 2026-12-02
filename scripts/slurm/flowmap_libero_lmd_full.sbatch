@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=fm-libero-lmd-full
-#SBATCH --account=gus25006
+#SBATCH --account=gus26036
 #SBATCH --partition=gpu_h100
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -92,7 +92,28 @@ PY
 )"
 fi
 target_steps="${target_steps:-$planned_horizon}"
-overrides=("max_steps=$target_steps" wandb.mode=offline wandb.workspace=null wandb.isolated=true)
+# W&B (user, 2026-11-05): live when your key file is set (FLOWMAP_WANDB_API_KEY_FILE, mode 600; never a
+# shared login), in FLOWMAP_WANDB_ENTITY/FLOWMAP_WANDB_PROJECT (default sathyafrml/faster-wams-wm). The
+# segments before were offline: wandb_mirror_flexpi.py first pushes the steps W&B lacks from the run's
+# metric files and hands the run to the trainer (--adopt), which then resumes it live. If that fails this
+# segment logs offline, with overrides its identity check accepts; the next segment catches up.
+wandb_overrides=($(python scripts/wandb_mirror_flexpi.py "$run_dir" --offline-overrides))
+# Continuations inherit the submitting environment; fall back to your key file's usual path if it is unset
+# (isolated_tracking still refuses a file that is not yours or not mode 600).
+if [[ -z "${FLOWMAP_WANDB_API_KEY_FILE:-}" && -f "$HOME/.config/flowmap/wandb_key" ]]; then
+  export FLOWMAP_WANDB_API_KEY_FILE="$HOME/.config/flowmap/wandb_key"
+fi
+if [[ -n "${FLOWMAP_WANDB_API_KEY_FILE:-}" ]]; then
+  wb_entity="${FLOWMAP_WANDB_ENTITY:-sathyafrml}"
+  wb_project="${FLOWMAP_WANDB_PROJECT:-faster-wams-wm}"
+  if timeout 1800 python scripts/wandb_mirror_flexpi.py "$run_dir" --entity "$wb_entity" --project "$wb_project" --adopt; then
+    wandb_overrides=(wandb.mode=online "wandb.workspace=$wb_entity" "wandb.project=$wb_project" wandb.isolated=true)
+  else
+    echo "W&B mirror failed; this segment logs offline" >&2
+    wandb_overrides=($(python scripts/wandb_mirror_flexpi.py "$run_dir" --offline-overrides))
+  fi
+fi
+overrides=("max_steps=$target_steps" "${wandb_overrides[@]}")
 [[ "$initial_step" -lt "$target_steps" ]] || { echo 'Requested horizon already reached'; exit 0; }
 if [[ -n "$resume_path" ]]; then
   overrides+=("resume=$resume_path" pretrained_ckpt=null)

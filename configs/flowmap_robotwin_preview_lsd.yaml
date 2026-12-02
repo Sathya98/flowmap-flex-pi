@@ -1,0 +1,27 @@
+# LSD directly from the preview (flowmap_robotwin_preview_study.yaml), with the time recipe the other
+# ports share (user, 2026-11-01: "the same time step and jump sampling regime as everything else"):
+# 75% diagonal / 25% off-diagonal; off-diagonal pairs 50% uniform jumps (jump size uniform, then the source
+# uniform where it fits) and 50% one-step-grid pairs (grid K = 1: s = 1, t uniform along the path; the
+# Lagrangian residual pins dX/dt at t, so the whole path is needed to pin X(1, 0)). That is the diffsynth WM's
+# "one-step first" recipe of screen_s10_learned_wlr_e1, the WM run whose map improved at 1 call and kept
+# improving with more jumps (FVD16 116 / 97 / 91 / 89 at 1 / 2 / 4 / 5). FLUX draws the same family with
+# grid (1, 2). At FlexPi's shared schedule shift 1 the WM's draw in the pre-shift coordinate and FLUX's
+# draw in sigma are the same distribution. The diagonal stays U(0, 1) (FlexPi's FM shifts differ by
+# stream: visual 6, action 1; one shared sigma per example cannot follow both).
+# Stability: Δ scale 10 (base config) and the learned weight on both branches at an absolute lr of
+# ~5e-3 (the calm diffsynth and FLUX runs): weight_lr_mult = 5e-3 / learning_rate.
+defaults:
+  - flowmap_robotwin_preview_study
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-ujump-s42
+  group: robotwin-preview-lsd
+model:
+  flow_map:
+    objective: lsd
+    learned_time_weighting: true
+    weight_lr_mult: 100.0     # 5e-3 at learning_rate 5e-5
+    self_diagonal_fraction: 0.75
+    time_sampling: uniform_jump
+    grid_steps: [1]
+    grid_fraction: 0.5

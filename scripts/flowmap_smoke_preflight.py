@@ -35,6 +35,18 @@ def main():
     for model_cfg in (current, old):
         for key in ('video_dit_config', 'action_dit_config'):
             model_cfg[key].pop('use_gradient_checkpointing', None)
+    # Layout names compare through the alias table (the preview's config says
+    # `robotwin_uniform14`, an alias of `tshape_robotwin_384x320_uniform`). Loaded by
+    # path: composite_layouts.py is stdlib-only, flexpi/__init__ is not.
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location('_preflight_composite_layouts', root / 'src/flexpi/composite_layouts.py')
+    layouts = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = layouts   # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(layouts)
+    for model_cfg in (current, old):
+        if model_cfg.get('composite_layout') is not None:
+            model_cfg['composite_layout'] = layouts.canonical_layout_name(model_cfg['composite_layout'])
     # Compare the actual release architecture, not just the task-config name.
     for key in ('video_dit_config', 'action_dit_config', 'proprio_dim', 'hbridge',
                 'composite_layout', 'composite_layout_slot_key_map', 'dino_dim',
@@ -72,19 +84,25 @@ def main():
             if not (digest in keys if sharded else cache.is_file()):
                 raise FileNotFoundError(f'Missing text cache for {prompt!r}: {text_dir if sharded else cache}')
             count += 1
-    assert cfg.model.flow_map.enabled
-    assert cfg.model.flow_map.objective in ('pfmm', 'lmd', 'emd', 'lsd', 'esd', 'psd_m', 'psd_u')
-    if cfg.model.flow_map.objective in ('lsd', 'esd', 'psd_m', 'psd_u'):
-        assert cfg.model.flow_map.teacher_checkpoint is None, 'Self-distillation must not load a teacher'
-    if cfg.model.flow_map.objective == 'lmd':
-        assert cfg.model.flow_map.teacher_checkpoint == cfg.pretrained_ckpt
-        assert cfg.model.flow_map.dt_method == 'ad'
-        assert not cfg.model.flow_map.detach_derivatives
-    assert set(cfg.model.flow_map.streams) == {'action', 'video', 'dino', 'pointmap'}
-    assert cfg.model.flow_map.mode == 'full' and not cfg.model.flex_joint.enabled
+    # A plain FM fine-tune (the flow-map study's baseline arm) runs through the same
+    # launcher with flow_map.enabled false; the flow-map checks apply to maps only.
+    assert not cfg.model.flex_joint.enabled
+    if cfg.model.flow_map.enabled:
+        assert cfg.model.flow_map.objective in ('pfmm', 'lmd', 'emd', 'lsd', 'esd', 'psd_m', 'psd_u')
+        if cfg.model.flow_map.objective in ('lsd', 'esd', 'psd_m', 'psd_u'):
+            assert cfg.model.flow_map.teacher_checkpoint is None, 'Self-distillation must not load a teacher'
+        if cfg.model.flow_map.objective == 'lmd':
+            assert cfg.model.flow_map.teacher_checkpoint == cfg.pretrained_ckpt
+            assert cfg.model.flow_map.dt_method == 'ad'
+            assert not cfg.model.flow_map.detach_derivatives
+        assert set(cfg.model.flow_map.streams) == {'action', 'video', 'dino', 'pointmap'}
+        assert cfg.model.flow_map.mode == 'full'
     print(f'Preflight passed: released initialization, matching architecture, {count} task text caches, '
           f'{len(cfg.data.train.dataset_dirs)} dataset dir(s).')
-    print(f'Objective={cfg.model.flow_map.objective}, time_sampling={cfg.model.flow_map.time_sampling}, strip_width={cfg.model.flow_map.strip_width}')
+    if cfg.model.flow_map.enabled:
+        print(f'Objective={cfg.model.flow_map.objective}, time_sampling={cfg.model.flow_map.time_sampling}, strip_width={cfg.model.flow_map.strip_width}')
+    else:
+        print('Objective=FM (flow_map disabled: the model\'s own flow-matching loss)')
     print('This does not validate every video, checkpoint tensor, CUDA/DeepSpeed execution, or GPU memory fit.')
 
 
