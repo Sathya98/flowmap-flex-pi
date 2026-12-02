@@ -178,12 +178,14 @@ class ExpertCache:
         except (FileNotFoundError, ValueError):
             return None
 
-    def put(self, seed, ok, info=None, error=None):
-        """Store the outcome unless one exists; returns the stored entry (None if not storable)."""
+    def put(self, seed, ok, info=None, error=None, bimodal=None):
+        """Store the outcome unless one exists; returns the stored entry (None if not storable).
+        ``bimodal``: the branch record of a bimodal variant's expert (gate outcomes, drawn branch, p, scene)."""
         if self.dir is None:
             return None
         try:
-            text = json.dumps({"ok": bool(ok), "info": info, **({"error": error} if error else {})})
+            text = json.dumps({"ok": bool(ok), "info": info, **({"error": error} if error else {}),
+                               **({"bimodal": bimodal} if bimodal else {})})
         except TypeError:
             return None   # info not JSON-serializable: leave the seed uncached
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -327,17 +329,39 @@ def expert_check(TASK_ENV, args, now_id, seed, expert_cache):
     another worker is running this seed's check (the cache will hold it)."""
     cached = expert_cache.get(seed) if expert_cache is not None else None
     if cached is not None:
-        return cached["ok"], {"info": cached["info"]}
+        return cached["ok"], {"info": cached["info"], "bimodal": cached.get("bimodal")}
     if expert_cache is not None and not expert_cache.claim(seed):
         return None
     render_freq = args["render_freq"]
     args["render_freq"] = 0
     ok, episode_info, error = False, None, None
+    # Bimodal variants (envs/_bimodal.py): the seed must plan and succeed under every gate branch, as in
+    # collection (script/collect_data_bimodal.py), so eval seeds are branch-feasible; the stored info is the
+    # coin's branch and its record. Base tasks: one run, as before.
+    gate = list(getattr(TASK_ENV, "GATE_BRANCHES", None) or getattr(TASK_ENV, "BRANCHES", None) or [])
+    bimodal = {} if gate else None
     try:
-        TASK_ENV.setup_demo(now_ep_num=now_id, seed=seed, is_test=True, **args)
-        episode_info = TASK_ENV.play_once()
-        TASK_ENV.close_env()
-        ok = bool(TASK_ENV.plan_success and TASK_ENV.check_success())
+        for forced in (gate or [None]):
+            kw = {"force_branch": forced} if forced is not None else {}
+            TASK_ENV.setup_demo(now_ep_num=now_id, seed=seed, is_test=True, **kw, **args)
+            info_run = TASK_ENV.play_once()
+            TASK_ENV.close_env()
+            ok = bool(TASK_ENV.plan_success and TASK_ENV.check_success())
+            rec = getattr(TASK_ENV, "branch_record", None) or {}
+            if bimodal is not None:
+                bimodal.setdefault("gate", {})[forced] = ok
+                bimodal.update(drawn=rec.get("drawn"), p=rec.get("p"), scene=rec.get("scene"))
+            if forced is None or rec.get("drawn") == forced:
+                episode_info = info_run
+            if not ok:
+                break
+        if ok and episode_info is None:   # the coin's branch lies outside the gate set: record it
+            TASK_ENV.setup_demo(now_ep_num=now_id, seed=seed, is_test=True, **args)
+            episode_info = TASK_ENV.play_once()
+            TASK_ENV.close_env()
+            ok = bool(TASK_ENV.plan_success and TASK_ENV.check_success())
+        if bimodal is not None and episode_info is not None:
+            bimodal["branch"] = (episode_info.get("bimodal") or {}).get("branch")
     except UnStableError as e:
         TASK_ENV.close_env()
         error = "UnStableError"
@@ -356,10 +380,10 @@ def expert_check(TASK_ENV, args, now_id, seed, expert_cache):
     finally:
         args["render_freq"] = render_freq
     if expert_cache is not None:
-        entry = expert_cache.put(seed, ok, episode_info["info"] if ok else None, error)
+        entry = expert_cache.put(seed, ok, episode_info["info"] if ok else None, error, bimodal=bimodal)
         expert_cache.release(seed)
         if entry is not None:   # the stored outcome (another worker's, if it stored first)
-            return entry["ok"], {"info": entry["info"]}
+            return entry["ok"], {"info": entry["info"], "bimodal": entry.get("bimodal")}
     return ok, episode_info
 
 

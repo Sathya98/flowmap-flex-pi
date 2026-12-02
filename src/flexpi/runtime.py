@@ -319,6 +319,11 @@ def wrap_latent_cache(cfg: DictConfig, train_ds, val_ds):
     Eval keeps the raw dataset (previews need pixels). The cache must have been
     built from the same data + encoder settings; any difference is an error.
     """
+    if cfg.data.get("latent_cache_mix"):
+        # several caches, episodes excluded, per-part draw weights (datasets/latent_cache_mix.py); opt-in
+        from .datasets.latent_cache_mix import build_latent_cache_mix
+        logger.info("Training from latent cache mix %s", OmegaConf.to_container(cfg.data.latent_cache_mix, resolve=True))
+        return build_latent_cache_mix(cfg, train_ds), val_ds
     cache_dir = cfg.data.get("latent_cache_dir")
     if not cache_dir:
         return train_ds, val_ds

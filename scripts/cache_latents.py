@@ -369,7 +369,9 @@ def cmd_verify(args):
                 target = fresh["dino_features"][b, :, j, :, 0]
                 errs = {q: rel_err(cache.dino_frame(q), target) for q in (r - 1, r, r + 1)
                         if 0 <= q < len(rows) and done[owner[q]]}
-                if min(errs, key=errs.get) != r:
+                # strictly worse than a neighbour: identical neighbouring rows (static frames, e.g. the
+                # end of a short bimodal click episode) tie, and min() would pick the lower index
+                if errs[r] > min(errs.values()):
                     neighbour_fail += 1
                     log(f"window {windows[p]} DINO frame {j}: row {r} is not the best match {errs}")
     tol = {"dino_features": 2e-2}

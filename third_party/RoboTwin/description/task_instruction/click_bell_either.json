@@ -1,0 +1,40 @@
+{
+    "full_description": "click the bell's top center on the table with either arm",
+    "schema": "{A} notifies the bell",
+    "preference": "num of words should not exceed 10",
+    "seen": [
+        "Push {A}'s <top center> on the table",
+        "Press the center top of {A}.",
+        "Click the designated center of {A}.",
+        "Press the specified top area of {A}.",
+        "Tap the top center of {A}.",
+        "Press {A}'s top center on the table.",
+        "Press down {A}'s top center gently.",
+        "Click the top center of {A} on table.",
+        "Pinpoint {A} and click its top center.",
+        "Press the top center of {A} on table.",
+        "Click {A} at its top center on table.",
+        "Locate {A} and click its top center.",
+        "Activate {A} by pressing its top center.",
+        "Press the top of {A}.",
+        "Ring {A} by pressing its top center.",
+        "Tap {A} once on its top center.",
+        "Push down on the center of {A}.",
+        "Press {A} on the table.",
+        "Press the top center of {A}.",
+        "Click {A}.",
+        "Press {A} once.",
+        "Push the button on top of {A}.",
+        "Tap {A}.",
+        "Press down on {A}."
+    ],
+    "unseen": [
+        "Click the top center of {A}.",
+        "Click {A}'s top center on the table.",
+        "Find {A} and click its top center.",
+        "Ring {A} on the table.",
+        "Press down on {A}'s top.",
+        "Tap the top center of {A} once.",
+        "Push down on {A}."
+    ]
+}

@@ -98,3 +98,10 @@ stack_bowls_three: 900 # 1200
 stack_bowls_two: 600 # 900
 stamp_seal: 400
 turn_switch: 400
+# bimodal variants (faster-wams/notes/robotwin-bimodal-tasks.md): base task limits
+click_bell_either: 400
+put_two_bottles_dustbin: 700
+place_empty_cup_sides: 500
+handover_block_or_direct: 500
+move_can_pot_sides: 300
+blocks_ranking_rgb_anyorder: 600

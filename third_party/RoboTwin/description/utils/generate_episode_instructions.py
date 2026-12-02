@@ -181,7 +181,8 @@ def save_episode_descriptions(task_name: str, setting: str, generated_descriptio
                 indent=2,
             )
 
-def generate_episode_descriptions(task_name: str, episodes: List[Dict[str, str]], max_descriptions: int = 1000000):
+def generate_episode_descriptions(task_name: str, episodes: List[Dict[str, str]], max_descriptions: int = 1000000,
+                                  episode_indices: List[int] = None):
     """
     Generate descriptions for episodes by replacing placeholders in instructions with parameter values.
     For each episode, filter instructions that have matching placeholders and generate up to
@@ -197,7 +198,10 @@ def generate_episode_descriptions(task_name: str, episodes: List[Dict[str, str]]
     all_generated_descriptions = []
 
     # Process each episode
-    for i, episode in enumerate(episodes):
+    # episode_indices: the episode number of each entry (from the scene_info keys). Default: list position, which
+    # is only right when scene_info has episode_0..episode_{n-1} with no gap (the eval harness relies on it).
+    for pos, episode in enumerate(episodes):
+        i = episode_indices[pos] if episode_indices is not None else pos
         # Filter instructions that have all placeholders matching episode parameters
         filtered_seen_instructions = filter_instructions(seen_instructions, episode)
         filtered_unseen_instructions = filter_instructions(unseen_instructions, episode)
@@ -267,9 +271,12 @@ if __name__ == "__main__":
     # Load scene info and extract episode parameters
     scene_info = load_scene_info(args.task_name, args.setting, args_dict['save_path'])
     episodes = extract_episodes_from_scene_info(scene_info)
+    # number each episode by its scene_info key (episode_<N>), not its position: a shard with skipped episodes
+    # (skip_episodes.json, collect_data_bimodal.py) has a gap, and position numbering would shift every later file
+    episode_indices = [int(k.rsplit("_", 1)[1]) for k in scene_info]
 
     # Generate descriptions
-    results = generate_episode_descriptions(args.task_name, episodes, args.max_num)
+    results = generate_episode_descriptions(args.task_name, episodes, args.max_num, episode_indices)
 
     # Save results to output files
     save_episode_descriptions(args.task_name, args.setting, results, args_dict['save_path'])

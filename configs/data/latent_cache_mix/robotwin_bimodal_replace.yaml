@@ -1,0 +1,21 @@
+# @package data.latent_cache_mix
+# RoboTwin with the six base tasks of the bimodal variants REPLACED by the variants (faster-wams/notes/
+# robotwin-bimodal-tasks.md §2.3, user 2026-11-06). Add to any RoboTwin config that trains from the base cache
+# (data.latent_cache_dir = robotwin_s8_v1, e.g. flowmap_robotwin_study and its arms):
+#   scripts/train.py --config-name=flowmap_robotwin_study +data/latent_cache_mix=robotwin_bimodal_replace
+# Without it training is unchanged (the original 50 tasks). The base part drops the six tasks' 550-episode blocks
+# (src/flexpi/datasets/task_episode_map.json); the variant part (1,497 episodes, its own raw dataset and text
+# embeddings; data/latent_cache/robotwin_bimodal_s8_v1 was built with flowmap_robotwin_bimodal_cache) is drawn as
+# often as the dropped windows were, ~2.2x per variant window; samples_per_epoch then equals the base cache's
+# window count. Sampling is per draw with replacement (WeightedResumableEpochSampler), not one pass.
+parts:
+  - name: robotwin_base
+    cache_dir: null   # data.latent_cache_dir
+    exclude_tasks: [blocks_ranking_rgb, click_bell, handover_block, move_can_pot, place_empty_cup, put_bottles_dustbin]
+  - name: robotwin_bimodal
+    cache_dir: ./data/latent_cache/robotwin_bimodal_s8_v1
+    data_train:
+      dataset_dirs: [./data/robotwin_bimodal_v1]
+      text_embedding_cache_dir: ./data/text_embeds_cache_bimodal_v1
+    weight_like_excluded_of: robotwin_base
+samples_per_epoch: null

@@ -31,3 +31,6 @@ envs/curobo/*
 
 /*.json*
 /*.txt
+# bimodal collection: symlinks to /scratch-shared/sbhethanabhotl1/robotwin_bimodal/{raw,probe}
+/data
+/data_probe

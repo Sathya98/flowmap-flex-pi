@@ -1,0 +1,22 @@
+# Latent cache and text embeddings of the six bimodal RoboTwin variants (faster-wams/notes/robotwin-bimodal-tasks.md
+# §2.3), in exactly the geometry of the base cache data/latent_cache/robotwin_s8_v1: this config is
+# flowmap_robotwin_base (legacy T layout tshape_robotwin_384x320, 33-frame windows, DINO stride 1, base z-scoring
+# from the released checkpoint's dataset_stats.json) with only the dataset dir and the text-embedding dir swapped.
+# Build with --window-stride 8, as the base cache.
+#   python scripts/precompute_text_embeds.py --config-name flowmap_robotwin_bimodal_cache   # new prompts only
+#   sbatch scripts/slurm/cache_latents.sbatch $PWD/data/latent_cache/robotwin_bimodal_s8_v1 flowmap_robotwin_bimodal_cache 8
+# The text embeddings get their own dir: the base cache dir is sharded, and the loader reads only the shards when
+# they exist, so new .pt files there would never be found (robot_video_dataset.py:953-961).
+defaults:
+  - flowmap_robotwin_base
+  - _self_
+
+data:
+  train:
+    dataset_dirs:
+      - ./data/robotwin_bimodal_v1
+    text_embedding_cache_dir: ./data/text_embeds_cache_bimodal_v1
+  val:
+    dataset_dirs:
+      - ./data/robotwin_bimodal_v1
+    text_embedding_cache_dir: ./data/text_embeds_cache_bimodal_v1
