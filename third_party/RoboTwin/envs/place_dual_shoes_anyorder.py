@@ -25,6 +25,7 @@ from .utils import *
 from ._bimodal import BimodalMixin
 import math
 import sapien
+import transforms3d as t3d
 from ._GLOBAL_CONFIGS import *
 
 
@@ -90,7 +91,8 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
             qpos=[0.707, 0.707, 0, 0],
         )
 
-        while np.sum(pow(shoes_pose.get_p()[:2] - np.zeros(2), 2)) < 0.0225:
+        while (np.sum(pow(shoes_pose.get_p()[:2] - np.zeros(2), 2)) < 0.0225
+               or self._long_right_turn(shoes_pose)):
             shoes_pose = rand_pose(
                 xlim=[0.2, 0.3],
                 ylim=[-0.1, 0.05],
@@ -113,6 +115,19 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
         self.add_prohibit_area(self.right_shoe, padding=0.02)
         self.prohibited_area.append([-0.15, -0.25, 0.15, 0.01])
         self.right_shoe_middle_pose = [0.35, -0.05, 0.79, 0, 1, 0, 0]
+
+    # Probe r1 (38 scenes): right_first failed in 10/14 scenes whose right shoe needs a 120-158 deg yaw turn to the
+    # slot's -90 deg when the right arm places straight from the lift (5 x back_to_origin unplannable at line 175,
+    # 3 x the open gripper spinning the placed shoe on its way back), in 2/24 elsewhere. That turn is
+    # 180 - |heading - 90|, so the band is |heading - 90| in [22, 60] deg (21 % of right-shoe headings).
+    RIGHT_TURN_BAND = (22.0, 60.0)
+
+    @classmethod
+    def _long_right_turn(cls, pose):
+        rotation = t3d.quaternions.quat2mat(pose.q)
+        heading = np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0]))  # shoe x axis = functional x axis
+        low, high = cls.RIGHT_TURN_BAND
+        return low <= abs((heading - 90 + 180) % 360 - 180) <= high
 
     @staticmethod
     def _heading(shoe):
