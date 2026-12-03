@@ -122,16 +122,20 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         self._trace("grasp", arm_tag)
         self.move(self.move_by_displacement(arm_tag, z=0.1))
         self._trace("lift", arm_tag)
-        self.move(
-            self.place_actor(
-                actor,
-                target_pose=target_pose.tolist() + self.quat_of_target_pose,
-                arm_tag=arm_tag,
-                functional_point_id=0,
-                pre_dis=0.09,
-                dis=0,
-                constrain="align",
-            ))
+        place_arm, place_actions = self.place_actor(
+            actor,
+            target_pose=target_pose.tolist() + self.quat_of_target_pose,
+            arm_tag=arm_tag,
+            functional_point_id=0,
+            pre_dis=0.09,
+            dis=0,
+            constrain="align",
+        )
+        # executed one action per move call (for one arm, move() plans and runs its actions one by one, so motion
+        # and saved paths are unchanged) to trace the stack after each step: above the stack, descent, release
+        for step, action in enumerate(place_actions):
+            self.move((place_arm, [action]))
+            self._trace(f"place{step}_{action.action}", arm_tag)
         self._trace("place", arm_tag)
         self.move(self.move_by_displacement(arm_tag, z=0.09))
         self._trace("retreat", arm_tag)
