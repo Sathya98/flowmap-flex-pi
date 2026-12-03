@@ -23,7 +23,12 @@ class place_empty_cup_sides(BimodalMixin, Base_Task):
     def load_actors(self):
         tag = np.random.randint(0, 2)
         cup_xlim = [[0.15, 0.3], [-0.3, -0.15]]
-        coaster_lim = [[-0.05, 0.1], [-0.1, 0.05]]
+        # Coaster x on the working arm's side of the midline (round 10; base task: up to 5 cm across it, [-0.05, 0.1]
+        # for the right arm, [-0.1, 0.05] for the left). Probe r9 (26 stable scenes): all six failures are the
+        # far-side grasp with the coaster across the midline, 6 of 15 such scenes against 0 of 11 with the coaster on
+        # the arm's side: three places unplannable in every re-run (reach), three cups knocked ~9 cm off in some
+        # re-runs. A "free" place (no yaw alignment) changed neither (scratch A/B, 8 scenes x 2 runs each).
+        coaster_lim = [[0.0, 0.1], [-0.1, 0.0]]
         self.cup = rand_create_actor(
             self,
             xlim=cup_xlim[tag],
