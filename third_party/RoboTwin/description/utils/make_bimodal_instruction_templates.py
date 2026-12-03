@@ -277,6 +277,10 @@ try:
     assert not any(SIDE.search(t) for t in seen11 + unseen11)
     write("handover_mic_either", "use either arm to grasp the microphone on the table and hand it over to the other arm",
           "{A} notifies the microphone", seen11, unseen11, pref=h["preference"])
+    # handover_mic_either_low: the same task with the handover lower (in the head camera's view): same templates
+    write("handover_mic_either_low",
+          "use either arm to grasp the microphone on the table and hand it over to the other arm",
+          "{A} notifies the microphone", seen11, unseen11, pref=h["preference"])
 finally:
     BANNED = _banned
 

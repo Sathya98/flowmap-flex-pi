@@ -111,6 +111,7 @@ place_cans_plasticbox_anyorder: 800
 place_dual_shoes_anyorder: 300
 place_a2b_either: 400
 handover_mic_either: 300
+handover_mic_either_low: 300
 stack_bowls_two_anyorder: 600
 stack_bowls_three_anyorder: 900
 blocks_ranking_size_anyorder: 600
