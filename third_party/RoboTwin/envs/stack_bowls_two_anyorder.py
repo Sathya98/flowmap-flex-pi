@@ -13,6 +13,9 @@ Changes vs base:
   base order that standing bowl is the farther one; in "fn" it is the nearer one, which is close to the target
   about 3x as often (Monte Carlo: rim gap < 2 cm in 7.5% of base-zone scenes for "nf", 22.5% for "fn"; 0% for
   both at 0.16);
+- spawn: every bowl at y <= 0.10 (base 0.15). The 0.1 m lift right after the grasp is out of reach beyond that, in
+  both orders (probe r1: all 5 failing scenes had the far bowl at y 0.13-0.15, 0/20 passing above 0.128; pooled
+  with stack_bowls_three_anyorder, every failed lift had the bowl at y > 0.105, none failed at y <= 0.104);
 - arm rule (side of the bowl), grasp contact per arm, lift 0.1, place offsets and back_to_origin when the arm
   switches: as in the base;
 - success: the base check sorts the bowls by height, so it is order-free and kept unchanged;
@@ -32,6 +35,7 @@ class stack_bowls_two_anyorder(BimodalMixin, Base_Task):
     BRANCHES = ("nf", "fn")  # bowls in placement order (first = bottom); n = nearer the robot, f = farther
     TARGET_XY = (0.0, -0.1)
     TARGET_CLEARANCE = 0.16  # base 0.13; 2 x rim radius 0.068 + 0.024
+    BOWL_Y_MAX = 0.10  # base 0.15; the lift after the grasp fails beyond ~0.105 (reach)
 
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
@@ -42,7 +46,7 @@ class stack_bowls_two_anyorder(BimodalMixin, Base_Task):
         for i in range(2):
             bowl_pose = rand_pose(
                 xlim=[-0.3, 0.3],
-                ylim=[-0.15, 0.15],
+                ylim=[-0.15, self.BOWL_Y_MAX],
                 qpos=[0.5, 0.5, 0.5, 0.5],
                 ylim_prop=True,
                 rotate_rand=False,
@@ -59,7 +63,7 @@ class stack_bowls_two_anyorder(BimodalMixin, Base_Task):
                    or not check_bowl_pose(bowl_pose)):
                 bowl_pose = rand_pose(
                     xlim=[-0.3, 0.3],
-                    ylim=[-0.15, 0.15],
+                    ylim=[-0.15, self.BOWL_Y_MAX],
                     qpos=[0.5, 0.5, 0.5, 0.5],
                     ylim_prop=True,
                     rotate_rand=False,
