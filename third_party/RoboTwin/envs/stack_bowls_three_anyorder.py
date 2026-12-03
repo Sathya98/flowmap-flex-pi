@@ -45,7 +45,7 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
     # Probe r5 A/B experiment (removed once it decides): BOWLS_EXPERIMENT selects one candidate fix for the stack being
     # knocked apart at a release (r2-r4). "" = current code; "depen" = cap the bowls' depenetration velocity (PhysX
     # default unlimited, 1e32: overlapping convex pieces of two nested bowls are pushed apart at any speed); "depen_iters"
-    # = depen + 30 solver position iterations for the bowls (default 10); "low_release" = stack target 0.035 above the
+    # = depen + 30 solver position iterations for the bowls (default 10); "iters" = the 30 iterations alone; "low_release" = stack target 0.035 above the
     # bowl below instead of 0.05 (release ~0.5 cm instead of ~2 cm above the resting spot, straight down).
     EXPERIMENT = os.environ.get("BOWLS_EXPERIMENT", "")
 
@@ -94,12 +94,13 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         self.bowl1 = create_bowl(bowl_pose_lst[0])  # nearest (smallest y)
         self.bowl2 = create_bowl(bowl_pose_lst[1])
         self.bowl3 = create_bowl(bowl_pose_lst[2])  # farthest
-        if self.EXPERIMENT in ("depen", "depen_iters"):
+        if self.EXPERIMENT in ("depen", "depen_iters", "iters"):
             for bowl in (self.bowl1, self.bowl2, self.bowl3):
                 for component in bowl.actor.get_components():
                     if isinstance(component, sapien.physx.PhysxRigidDynamicComponent):
-                        component.set_max_depenetration_velocity(0.3)
-                        if self.EXPERIMENT == "depen_iters":
+                        if self.EXPERIMENT in ("depen", "depen_iters"):
+                            component.set_max_depenetration_velocity(0.3)
+                        if self.EXPERIMENT in ("depen_iters", "iters"):
                             component.set_solver_position_iterations(30)
 
         self.add_prohibit_area(self.bowl1, padding=0.07)
