@@ -11,8 +11,10 @@ Changes vs the base tasks, and why:
   arm's reach), so both goals lie in that arm's reach: the inner goal at most 3 cm past the midline (the left arm
   pressed the bell at x = +0.08 in click_bell_either), the outer one at |x| <= 0.27, 3 cm past the base's 0.23 and
   in front of the arm's shoulder (|x| = 0.30). A and B are drawn as a pair until |dy| >= 0.1 (base rule, which also
-  gives distance >= 0.1); y in [-0.2, 0] for both, as in the base. Clutter is kept off a rectangle covering A, B,
-  both goals and the carry corridor between them.
+  gives distance >= 0.1); A.y in [-0.2, 0] as in the base, B.y in [-0.2, -0.06] (base [-0.2, 0]; round 1: the
+  inner goal, which sits at B.y and near the midline, failed to plan in 6/8 scenes with B.y > -0.05 and 0/19 below;
+  x, hence p, is untouched; A now starts in front of B in 14% of scenes instead of 50%). Clutter is kept off a
+  rectangle covering A, B, both goals and the carry corridor between them.
 - A is never 086_woodenblock: its assets have no contact points, so the base expert cannot grasp it (B still can be).
 - p(right of B) = sigmoid((A.x - B.x) / 0.085): the side nearer A's start is likelier. Over the spawn zone p spans
   0.20-0.80 (10-90%: 0.28-0.72, mean 0.50), so both modes stay common.
@@ -43,6 +45,8 @@ class place_a2b_either(BimodalMixin, Base_Task):
     OFFSET = 0.13  # base task's goal offset from B in x
     A_ABS_X = (0.02, 0.22)  # |A.x|; the sign is A's side, hence the grasping arm
     B_ABS_X = (0.10, 0.14)  # |B.x| on A's side: B.x -+ OFFSET both inside that arm's reach
+    A_Y = (-0.2, 0.0)  # base
+    B_Y = (-0.2, -0.06)  # base [-0.2, 0]: the inner goal (at B.y) behind -0.05 was unplannable (round 1)
     TAU = 0.085  # metres; logistic scale of p(right) in A.x - B.x
     LIFT = 0.15  # base 0.1
     PLACE_PRE_DIS = 0.15  # base 0.1 (place_actor default)
@@ -80,11 +84,11 @@ class place_a2b_either(BimodalMixin, Base_Task):
                     continue
             return available_ids
 
-        def sample_pose(abs_x, side):
+        def sample_pose(abs_x, ylim, side):
             lo, hi = abs_x
             return rand_pose(
                 xlim=[lo, hi] if side > 0 else [-hi, -lo],
-                ylim=[-0.2, 0.0],
+                ylim=list(ylim),
                 qpos=[0.5, 0.5, 0.5, 0.5],
                 rotate_rand=True,
                 rotate_lim=[0, 3.14, 0],
@@ -92,8 +96,8 @@ class place_a2b_either(BimodalMixin, Base_Task):
 
         side = 1 if np.random.rand() < 0.5 else -1  # A's side (base: uniform x, so a fair side)
         for _ in range(1000):
-            rand_pos = sample_pose(self.A_ABS_X, side)
-            target_rand_pose = sample_pose(self.B_ABS_X, side)
+            rand_pos = sample_pose(self.A_ABS_X, self.A_Y, side)
+            target_rand_pose = sample_pose(self.B_ABS_X, self.B_Y, side)
             if abs(target_rand_pose.p[1] - rand_pos.p[1]) >= 0.1:  # base rule; implies |AB| >= 0.1
                 break
         else:
