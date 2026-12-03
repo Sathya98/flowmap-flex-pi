@@ -74,7 +74,7 @@ class place_a2b_either(BimodalMixin, Base_Task):
 
         def get_available_model_ids(modelname):
             asset_path = os.path.join("assets/objects", modelname)
-            json_files = glob.glob(os.path.join(asset_path, "model_data*.json"))
+            json_files = sorted(glob.glob(os.path.join(asset_path, "model_data*.json")))  # sorted: same draw on any filesystem
             available_ids = []
             for file in json_files:
                 base = os.path.basename(file)
