@@ -30,6 +30,7 @@ out=$PWD/data/latent_cache/robotwin_bimodal_s8_v1 limit=0 overrides=()
 while (( $# )); do
   case $1 in
     --out) out=$(realpath -m "$2"); shift 2 ;;
+    --config) CFG=$2; shift 2 ;;   # e.g. flowmap_robotwin34_bimodal_cache (34-D, preview layout); pass --out too
     --limit) limit=$2; shift 2 ;;
     *=*) overrides+=("$1"); shift ;;
     *) echo "bad argument: $1" >&2; exit 2 ;;

@@ -1,0 +1,22 @@
+# Latent cache of the RoboTwin bimodal variants (data/robotwin_bimodal_v1, 1,497 episodes) in the preview's
+# 34-D layout. It is the 34-D twin of flowmap_robotwin_bimodal_cache (14-D) and is built with
+# scripts/slurm/robotwin_bimodal_cache.sbatch --config flowmap_robotwin34_bimodal_cache.
+#
+# It is the preview cache config (flowmap_robotwin_preview_base, which built robotwin34_preview_s8_v1) with only
+# the raw dataset and the text-embedding dir swapped. The action/state stats therefore stay the base set's pooled
+# rel34 file (data.*.pretrained_norm_stats in configs/data/robotwin34.yaml), so variant and base windows are
+# normalised alike. The 34-D replace mix (data/latent_cache_mix/robotwin34_bimodal_replace) checks this cache's
+# fingerprint against the training config with those two keys set.
+defaults:
+  - flowmap_robotwin_preview_base
+  - _self_
+
+data:
+  train:
+    dataset_dirs:
+      - ./data/robotwin_bimodal_v1
+    text_embedding_cache_dir: ./data/text_embeds_cache_bimodal_v1
+  val:
+    dataset_dirs:
+      - ./data/robotwin_bimodal_v1
+    text_embedding_cache_dir: ./data/text_embeds_cache_bimodal_v1
