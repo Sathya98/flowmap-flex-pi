@@ -129,6 +129,28 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
         low, high = cls.RIGHT_TURN_BAND
         return low <= abs((heading - 90 + 180) % 360 - 180) <= high
 
+    # left_first, second shoe (probes r1+r2, 69 runs): it ended on or against the far wall in 13 runs; 8 of the 9 runs
+    # where the left shoe had landed >= 5 mm toward the far slot failed, 5 of the other 60. The box (007_shoe-box
+    # collision mesh) has 16.0 cm between its inner wall faces for two shoes of 7.3-8.1 cm (041_shoe collision
+    # meshes), and the far wall is thicker (inner face 7.7-7.9 cm from the box centre in y, the near one's 8.2 cm), so
+    # a shoe centred on the far slot point (4.23 cm from the centre) overlaps the far wall by 0.8-4.7 mm. The second
+    # shoe is aimed at the middle of the room actually left between the placed left shoe and the far wall instead.
+    # The success check keeps its own fixed reference (box centre y +- 0.04) and tolerances.
+    FAR_WALL_FACE_DY = 0.078  # far wall inner face, y from the box centre
+    SHOE_HALF_WIDTH = {0: 0.0384, 1: 0.0386, 2: 0.0379, 3: 0.0370, 4: 0.0368,
+                       5: 0.0365, 6: 0.0365, 7: 0.0388, 8: 0.0366, 9: 0.0404}  # per model, collision mesh
+    FAR_SLOT_MAX_SHIFT = 0.008  # bound in case the left shoe was knocked away
+
+    def _far_slot_target(self, slot):
+        half_width = self.SHOE_HALF_WIDTH[int(self.shoe_id)]
+        far_face = float(self.shoe_box.get_pose().p[1]) + self.FAR_WALL_FACE_DY
+        # centre of the interval the right shoe's centre can take: [left y + 2 half widths, far face - half width]
+        middle = (float(self.left_shoe.get_pose().p[1]) + half_width + far_face) / 2
+        target = list(slot)
+        target[1] = slot[1] + float(np.clip(middle - slot[1], -self.FAR_SLOT_MAX_SHIFT, self.FAR_SLOT_MAX_SHIFT))
+        self.far_slot_shift = target[1] - slot[1]
+        return target
+
     @staticmethod
     def _heading(shoe):
         # heading of the shoe's functional x axis in the table plane; in the box it must match the slot's x axis,
@@ -147,6 +169,7 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
                 "shoe_id": int(self.shoe_id),
             },
         )
+        self.far_slot_shift = None  # set by _far_slot_target (left_first), reported in success_detail
         left_arm_tag = ArmTag("left")
         right_arm_tag = ArmTag("right")
         # Shared prefix, the base task's: grasp both shoes simultaneously, then lift both
@@ -159,21 +182,22 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
             self.move_by_displacement(right_arm_tag, z=0.15),
         )
         # Branch point. Shoe and slot per arm as in the base task (left -> point 0, right -> point 1); both place
-        # motions are computed here, after the lift, as the base does.
+        # motions are computed here, after the lift, as the base does (left_first's second place is redone below).
         shoe = {"left": self.left_shoe, "right": self.right_shoe}
         target = {"left": self.shoe_box.get_functional_point(0), "right": self.shoe_box.get_functional_point(1)}
-        place = {
-            arm: self.place_actor(
+
+        def place_shoe(arm, target_pose):
+            return self.place_actor(
                 shoe[arm],
-                target_pose=target[arm],
+                target_pose=target_pose,
                 arm_tag=ArmTag(arm),
                 functional_point_id=0,
                 pre_dis=0.07,
                 dis=0.02,
                 constrain="align",
             )
-            for arm in ("left", "right")
-        }
+
+        place = {arm: place_shoe(arm, target[arm]) for arm in ("left", "right")}
         first = left_arm_tag if branch == "left_first" else right_arm_tag
         second = first.opposite
         # First arm places while the second moves to its waiting pose: outward by WAIT_DX, level in y with its own
@@ -186,6 +210,9 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
                                       y=wait_dy,
                                       quat=GRASP_DIRECTION_DIC["top_down"]),
         )
+        if second == "right":
+            # the left shoe has landed (the gripper opening takes 300 steps): aim the far-slot shoe at the room left
+            place["right"] = place_shoe("right", self._far_slot_target(target["right"]))
         # First arm returns to its origin while the second places (the base task's overlap)
         self.move(self.back_to_origin(first), place[str(second)])
 
@@ -212,6 +239,7 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
             out[name + "_err_q_max"] = float(np.max(np.abs(q - target_q)))
             out[name + "_dz"] = float(p[2] - (box_z + 0.01))
             out[name + "_heading_deg"] = self._heading(actor)
+        out["far_slot_shift"] = getattr(self, "far_slot_shift", None)
         out["left_open"] = bool(self.is_left_gripper_open())
         out["right_open"] = bool(self.is_right_gripper_open())
         return out
