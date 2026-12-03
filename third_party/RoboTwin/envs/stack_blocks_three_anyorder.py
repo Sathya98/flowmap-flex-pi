@@ -14,9 +14,14 @@ Changes vs base:
 - success: the base check with its tolerances (xy 0.025, z 0.05 +- 0.012 per level, both grippers open) applied to
   the blocks sorted by height, i.e. to whichever block is bottom, middle and top. Equivalent to "some permutation
   passes the base check": the z tolerance forces any passing permutation to be the height order;
-- nothing else: the three blocks are the same size and their spawn positions are drawn the same way (colour is
-  independent of position up to the rejection order), so every order sees the base's spatial distribution of
-  first, second and third block; arm rule, lift 0.07, place offsets and back_to_origin as in the base;
+- spawn: the base's rule per block, and the three are redrawn together until every block stands at least
+  MIN_CARRY_CLEARANCE (0.07 m) off the straight path from each other block to the stack target (load_actors). The
+  base always carries red first, so a block sitting on another's path only matters in some orders; with all six
+  orders gated, every ordered pair does. The rule is symmetric in colour, so every order still sees the same
+  spatial distribution of first, second and third block. ~38 % of base draws pass (Monte Carlo); a block's marginal
+  x and y barely move (mean |x| 0.208 -> 0.211), but the inner block of the same-side pair now almost always stands
+  behind (larger y than) the outer one, and three blocks on one side (0.4 % of base draws) no longer occur;
+- arm rule, lift 0.07, place offsets and back_to_origin as in the base;
 - info["info"] names the three blocks and no arm.
 """
 import itertools
@@ -33,13 +38,29 @@ class stack_blocks_three_anyorder(BimodalMixin, Base_Task):
 
     BRANCHES = tuple("".join(p) for p in itertools.permutations("rgb"))  # bottom to top: rgb rbg grb gbr brg bgr
     STACK_XY = (0.0, -0.13)
+    MIN_CARRY_CLEARANCE = 0.07  # metres; every block off every other block's straight path to STACK_XY (load_actors)
+
+    @classmethod
+    def carry_clearance(cls, spawn_xy):
+        """Smallest xy distance between a block and the segment from another block to the stack target. Every
+        ordered pair counts: three of the six orders carry the first block of a pair while the second stands."""
+        xy = [np.asarray(p, dtype=float) for p in spawn_xy]
+        stack = np.asarray(cls.STACK_XY, dtype=float)
+        clearance = np.inf
+        for i, carried in enumerate(xy):
+            path = stack - carried
+            for j, standing in enumerate(xy):
+                if i != j:
+                    t = float(np.clip(np.dot(standing - carried, path) / np.dot(path, path), 0.0, 1.0))
+                    clearance = min(clearance, float(np.linalg.norm(standing - (carried + t * path))))
+        return clearance
 
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
         super()._init_task_env_(**kwags)
 
-    def load_actors(self):
-        block_half_size = 0.025
+    def _draw_block_poses(self, block_half_size):
+        """The base task's spawn rule for the three blocks, unchanged."""
         block_pose_lst = []
         for i in range(3):
             block_pose = rand_pose(
@@ -70,6 +91,21 @@ class stack_blocks_three_anyorder(BimodalMixin, Base_Task):
                     rotate_lim=[0, 0, 0.75],
                 )
             block_pose_lst.append(deepcopy(block_pose))
+        return block_pose_lst
+
+    def load_actors(self):
+        block_half_size = 0.025
+        # Redraw all three until no block stands on another's carry path. Probe round 1 (29 stable scenes): 8 of the
+        # 16 scenes with a clearance < 0.06 m failed some order, and each of their 9 failing runs carried the outer
+        # block of a same-side pair past the standing inner one (cuRobo avoids only the table): the inner block ended
+        # pushed 5-13 cm, raised 7 cm, or in a leaning stack. 1 of the 13 scenes above failed (a far-edge grasp).
+        # 0.07 m ~ the distance at which two 5 cm cubes cannot touch at any yaw (2 x 0.035); largest failing: 0.057.
+        for _ in range(1000):  # ~2.6 draws on average (Monte Carlo)
+            block_pose_lst = self._draw_block_poses(block_half_size)
+            if self.carry_clearance([p.p[:2] for p in block_pose_lst]) >= self.MIN_CARRY_CLEARANCE:
+                break
+        else:
+            raise RuntimeError("no block placement met the carry clearance in 1000 draws")
 
         def create_block(block_pose, color):
             return create_box(
