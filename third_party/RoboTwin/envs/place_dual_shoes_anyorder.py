@@ -116,18 +116,19 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
         self.prohibited_area.append([-0.15, -0.25, 0.15, 0.01])
         self.right_shoe_middle_pose = [0.35, -0.05, 0.79, 0, 1, 0, 0]
 
-    # Probe r1 (38 scenes): right_first failed in 10/14 scenes whose right shoe needs a 120-158 deg yaw turn to the
-    # slot's -90 deg when the right arm places straight from the lift (5 x back_to_origin unplannable at line 175,
-    # 3 x the open gripper spinning the placed shoe on its way back), in 2/24 elsewhere. That turn is
-    # 180 - |heading - 90|, so the band is |heading - 90| in [22, 60] deg (21 % of right-shoe headings).
-    RIGHT_TURN_BAND = (22.0, 60.0)
+    # right_first places the right shoe straight from the lift, turning it by wrap(-90 - heading) into the slot.
+    # Probes r1-r4 (136 scenes): all 15 right_first plan failures (back_to_origin(right) unplannable after that place,
+    # paired with the left approach, which still runs and knocks the left shoe into the parked right gripper) had
+    # heading 27-88 deg, a clockwise turn of 117-178 deg (15 of the 21 runs in [25, 90]; 0 of the other 115). r1's
+    # counter-clockwise 120-158 deg turns (heading 112-150) left the placed shoe spun by the returning gripper (4 of 7).
+    # Resample both bands: 28 % of right-shoe headings (the r1 rule, |heading - 90| in [22, 60], was 21 %).
+    RIGHT_HEADING_BANDS = ((25.0, 90.0), (112.0, 150.0))  # deg, heading of the shoe's functional x axis
 
     @classmethod
     def _long_right_turn(cls, pose):
         rotation = t3d.quaternions.quat2mat(pose.q)
         heading = np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0]))  # shoe x axis = functional x axis
-        low, high = cls.RIGHT_TURN_BAND
-        return low <= abs((heading - 90 + 180) % 360 - 180) <= high
+        return any(low <= heading <= high for low, high in cls.RIGHT_HEADING_BANDS)
 
 
     def _move_traced(self, place, paired, label):
