@@ -19,7 +19,8 @@ class put_two_bottles_dustbin(BimodalMixin, Base_Task):
     TAU = 0.05  # metres; the logistic scale of the lazy-demonstrator prior
     MIN_CLEARANCE = 0.13  # metres; nearer bottle off the farther bottle's path to the dustbin (see load_actors)
     Y_MAX = 0.20
-    PLAN_ATTEMPTS = 3  # planner queries per motion before the motion counts as unplannable (round 10, see setup_demo)
+    PLAN_ATTEMPTS = 5  # planner queries per motion before the motion counts as unplannable (rounds 10-11, setup_demo)
+    CARRY_DZ = 0.15  # metres above its rest height a bottle must be after its lift, else the demo fails (round 11)
 
     @classmethod
     def far_path_clearance(cls, a, b):
@@ -117,6 +118,8 @@ class put_two_bottles_dustbin(BimodalMixin, Base_Task):
         order = [near, far] if branch == "near_first" else [far, near]
         arm_tag = ArmTag("left")
         end_q = [0.65, -0.25, 0.25, 0.65]
+        rest_z = [float(b.get_pose().p[2]) for b in self.bottles]
+        self.carried = []
         for idx in order:
             bottle = self.bottles[idx]
             self.move(self.grasp_actor(bottle, arm_tag=arm_tag, pre_grasp_dis=0.1))
@@ -125,10 +128,17 @@ class put_two_bottles_dustbin(BimodalMixin, Base_Task):
             # failed in 68% of scenes, growing with delta_d). Lift 0.25 m, cross at that height, then descend to the
             # base task's release pose.
             self.move(self.move_by_displacement(arm_tag, z=0.25))
+            self.carried.append(bool(self.plan_success) and float(bottle.get_pose().p[2]) > rest_z[idx] + self.CARRY_DZ)
             carry_z = float(self.robot.get_left_ee_pose()[2])
             self.move((arm_tag, [Action("left", "move", [-0.35, -0.1, max(carry_z, 0.93)] + end_q)]))
             self.move((arm_tag, [Action("left", "move", [-0.35, -0.1, 0.93] + end_q)]))
             self.move(self.open_gripper("left"))
+        if self.plan_success and not all(self.carried):
+            # The demo must carry each bottle (round 11): the check (the base task's, also used in evaluation) only
+            # asks that both bottles end in the dustbin, so a bottle knocked or flung in passed it (r10 diagnostic:
+            # 1 of 8 re-runs, a first grasp that hit the bottle into the dustbin). Such runs fail the expert here.
+            self.plan_success = False
+            self.fail_stage = "carry_check"
         self.info["info"] = {
             "{A}": f"114_bottle/base{self.bottle_id[0]}",
             "{B}": f"114_bottle/base{self.bottle_id[1]}",
@@ -144,7 +154,8 @@ class put_two_bottles_dustbin(BimodalMixin, Base_Task):
 
     def success_detail(self):
         return {"bottle_xyz": [b.get_pose().p.tolist() for b in self.bottles],
-                "in_dustbin": [self._bottle_in_dustbin(b) for b in self.bottles]}
+                "in_dustbin": [self._bottle_in_dustbin(b) for b in self.bottles],
+                "carried": list(getattr(self, "carried", []))}
 
     def stage_reward(self):
         return sum(self._bottle_in_dustbin(b) for b in self.bottles) / self.bottle_num
