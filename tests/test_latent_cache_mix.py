@@ -83,3 +83,38 @@ def test_a_part_without_windows_or_weight_is_refused():
             mix.MixedCachedLatentDataset([a, b], ["a", "b"], [np.arange(6), np.arange(0)], [6, 1])
         with pytest.raises(ValueError):
             mix.MixedCachedLatentDataset([a, b], ["a", "b"], [np.arange(6), np.arange(5)], [6, 0])
+
+
+def test_uniform_mix_is_one_pass_over_the_kept_windows_with_the_trainers_epoch_sampler():
+    """sampling: uniform = stock training: no weights, so the trainer takes ResumableEpochSampler; one epoch visits
+    every kept window exactly once and no excluded one, even if the first part's raw dataset carries weights."""
+    from flexpi.utils.samplers import ResumableEpochSampler
+    with tempfile.TemporaryDirectory() as ra, tempfile.TemporaryDirectory() as rb:
+        a, b = _parts(ra, rb)
+        a.raw_dataset.dataset_weights = [0.2, 0.8]          # must not fall through to the mix
+        kept_a = np.flatnonzero(mix.window_episodes(a) != 1)
+        m = mix.MixedCachedLatentDataset([a, b], ["a", "b"], [kept_a, np.arange(len(b))])
+        assert m.sampling == "uniform" and getattr(m, "dataset_weights", "unset") is None
+        assert len(m) == m.samples_per_epoch == 3 + 5 and m.per_dataset_num_frames == [3, 5]
+        for epoch in range(3):
+            sampler = ResumableEpochSampler(m, seed=0, batch_size=1, num_processes=1)
+            sampler.set_epoch(epoch)
+            drawn = [m.locate(i) for i in sampler]
+            assert sorted(drawn) == [(0, 0), (0, 1), (0, 2)] + [(1, w) for w in range(len(b))]
+        with pytest.raises(ValueError, match="samples_per_epoch"):
+            mix.MixedCachedLatentDataset([a, b], ["a", "b"], [kept_a, np.arange(len(b))], samples_per_epoch=10)
+
+
+def test_mix_sampling_mode_and_uniform_refuses_weight_keys():
+    from omegaconf import OmegaConf
+    parts = [{"name": "base", "exclude_tasks": ["click_bell"]}, {"name": "var", "cache_dir": "x"}]
+    assert mix.mix_sampling(OmegaConf.create({"parts": parts})) == "weighted"
+    assert mix.mix_sampling(OmegaConf.create({"parts": parts, "sampling": "uniform", "samples_per_epoch": None})) == "uniform"
+    for extra in ({"weight_like_excluded_of": "base"}, {"weight": 3}, {"weight_scale": 2.0}):
+        spec = OmegaConf.create({"parts": [parts[0], dict(parts[1], **extra)], "sampling": "uniform"})
+        with pytest.raises(ValueError, match="takes no weights"):
+            mix.mix_sampling(spec)
+    with pytest.raises(ValueError, match="takes no weights"):
+        mix.mix_sampling(OmegaConf.create({"parts": parts, "sampling": "uniform", "samples_per_epoch": 100}))
+    with pytest.raises(ValueError, match="expected one of"):
+        mix.mix_sampling(OmegaConf.create({"parts": parts, "sampling": "balanced"}))

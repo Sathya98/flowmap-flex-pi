@@ -1,0 +1,22 @@
+# @package data.latent_cache_mix
+# Stock training (user, 2026-12-03: "train without reweighting any of the tasks - just stock robotwin training"):
+# RoboTwin 34-D (FlexPi pretrain-preview layout) with the base tasks of the bimodal variants REPLACED by the
+# variants (user 2026-11-06, kept out again 2026-12-03), and every kept window drawn exactly once per epoch, no
+# upsampling (sampling: uniform -> the trainer's ResumableEpochSampler over the concatenated kept windows; each
+# part's share of draws = its share of windows). faster-wams/notes/robotwin-bimodal-tasks.md §7.11-7.12.
+#   scripts/train.py --config-name=flowmap_robotwin_preview_study +data/latent_cache_mix=robotwin34_bimodal_uniform
+# Today: the six first-batch variants at 250 episodes (data/robotwin_bimodal_v1, cache robotwin34_bimodal_s8_v1).
+# When the 550-episode collection is converted and cached, add its part(s) below and the eight second-batch base
+# tasks to exclude_tasks (place_burger_fries, place_cans_plasticbox, place_dual_shoes, handover_mic, stack_bowls_two,
+# stack_bowls_three, blocks_ranking_size, stack_blocks_three; place_a2b_left/_right stay: place_a2b_either is added
+# beside them). The weighted twin is robotwin34_bimodal_replace.
+sampling: uniform
+parts:
+  - name: robotwin_base
+    cache_dir: null   # data.latent_cache_dir
+    exclude_tasks: [blocks_ranking_rgb, click_bell, handover_block, move_can_pot, place_empty_cup, put_bottles_dustbin]
+  - name: robotwin_bimodal
+    cache_dir: ./data/latent_cache/robotwin34_bimodal_s8_v1
+    data_train:
+      dataset_dirs: [./data/robotwin_bimodal_v1]
+      text_embedding_cache_dir: ./data/text_embeds_cache_bimodal_v1

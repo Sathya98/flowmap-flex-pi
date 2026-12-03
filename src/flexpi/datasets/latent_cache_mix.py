@@ -14,11 +14,19 @@ raw dataset (which supplies the text context of its prompts):
   excluded from that part: the part is drawn as often as those windows were), else its kept window count; times
   ``weight_scale`` (default 1).
 
-The mix exposes ``dataset_weights``, ``per_dataset_num_frames`` and ``samples_per_epoch``, so the trainer samples
-it with ``WeightedResumableEpochSampler``: each draw picks a part by weight, then a uniform kept window of it (with
-replacement). ``samples_per_epoch`` defaults to the sum of the weights, which for a replacement mix is the base
-cache's window count, so an epoch has the base epoch's length. Every other attribute the trainer reads comes from
-the first part (its raw dataset: processor, stats). Samples are those of the parts, unchanged.
+``sampling`` (top level) picks how the trainer draws from the mix:
+
+- ``weighted`` (default): the mix exposes ``dataset_weights``, ``per_dataset_num_frames`` and
+  ``samples_per_epoch``, so the trainer samples it with ``WeightedResumableEpochSampler``: each draw picks a part by
+  weight, then a uniform kept window of it (with replacement). ``samples_per_epoch`` defaults to the sum of the
+  weights, which for a replacement mix is the base cache's window count, so an epoch has the base epoch's length.
+- ``uniform``: stock training over the concatenation of the kept windows. ``dataset_weights`` is None, so the
+  trainer uses the single-cache ``ResumableEpochSampler``: one seeded permutation per epoch, every kept window
+  exactly once, each part's share = its share of the kept windows. Weight keys and ``samples_per_epoch`` are
+  refused in this mode, so a weighted spec cannot be half-applied.
+
+Every other attribute the trainer reads comes from the first part (its raw dataset: processor, stats). Samples are
+those of the parts, unchanged.
 """
 import copy
 import json
@@ -34,21 +42,33 @@ from .latent_cache import CachedLatentDataset, LatentCache, encoder_fingerprint,
 
 logger = logging.getLogger(__name__)
 TASK_EPISODE_MAP = Path(__file__).with_name("task_episode_map.json")
+SAMPLING_MODES = ("weighted", "uniform")
+WEIGHT_KEYS = ("weight", "weight_like_excluded_of", "weight_scale")
 
 
 class MixedCachedLatentDataset(torch.utils.data.Dataset):
-    def __init__(self, parts, names, kept, weights, samples_per_epoch=None):
-        if not (len(parts) == len(names) == len(kept) == len(weights)) or not parts:
+    """``weights=None`` is the uniform mode: ``dataset_weights`` is None (set on the instance, so it never falls
+    through to the first part's raw dataset) and the trainer takes one permutation of every kept window per epoch."""
+
+    def __init__(self, parts, names, kept, weights=None, samples_per_epoch=None):
+        uniform = weights is None
+        if not (len(parts) == len(names) == len(kept)) or not parts or (not uniform and len(weights) != len(parts)):
             raise ValueError("parts, names, kept and weights must be parallel and non-empty")
         self.parts, self.part_names = list(parts), list(names)
         self.kept = [np.asarray(k, dtype=np.int64) for k in kept]
-        if any(k.size == 0 for k in self.kept) or any(float(w) <= 0 for w in weights):
+        if any(k.size == 0 for k in self.kept) or (not uniform and any(float(w) <= 0 for w in weights)):
             raise ValueError(f"every part needs kept windows and a positive weight: "
-                             f"{[k.size for k in self.kept]}, {list(weights)}")
+                             f"{[k.size for k in self.kept]}, {weights}")
         self.per_dataset_num_frames = [int(k.size) for k in self.kept]
-        self.dataset_weights = [float(w) for w in weights]
-        self.samples_per_epoch = int(samples_per_epoch or round(sum(self.dataset_weights)))
         self._offsets = np.cumsum([0] + self.per_dataset_num_frames)
+        if uniform:
+            if samples_per_epoch is not None:
+                raise ValueError("uniform sampling: an epoch is one pass over the kept windows, no samples_per_epoch")
+            self.sampling, self.dataset_weights, self.samples_per_epoch = "uniform", None, int(self._offsets[-1])
+        else:
+            self.sampling = "weighted"
+            self.dataset_weights = [float(w) for w in weights]
+            self.samples_per_epoch = int(samples_per_epoch or round(sum(self.dataset_weights)))
 
     def __getattr__(self, name):
         parts = self.__dict__.get("parts")
@@ -97,8 +117,24 @@ def _part_config(cfg, overrides):
     return pcfg
 
 
+def mix_sampling(spec) -> str:
+    """The spec's ``sampling`` mode; a uniform spec with any weight key or ``samples_per_epoch`` is refused."""
+    sampling = str(spec.get("sampling") or "weighted")
+    if sampling not in SAMPLING_MODES:
+        raise ValueError(f"latent_cache_mix sampling {sampling!r}: expected one of {SAMPLING_MODES}")
+    if sampling == "uniform":
+        bad = [f"{p.get('name') or f'part{i}'}.{k}" for i, p in enumerate(spec.parts) for k in WEIGHT_KEYS
+               if p.get(k) is not None]
+        bad += ["samples_per_epoch"] if spec.get("samples_per_epoch") is not None else []
+        if bad:
+            raise ValueError(f"latent_cache_mix sampling uniform draws every kept window once per epoch and takes no "
+                             f"weights; remove {bad}")
+    return sampling
+
+
 def build_latent_cache_mix(cfg, train_ds) -> MixedCachedLatentDataset:
     spec = cfg.data.latent_cache_mix
+    sampling = mix_sampling(spec)
     parts, names, kept, excluded, rules = [], [], [], {}, []
     for i, p in enumerate(spec.parts):
         name = str(p.get("name") or f"part{i}")
@@ -125,6 +161,11 @@ def build_latent_cache_mix(cfg, train_ds) -> MixedCachedLatentDataset:
         rules.append(p)
         logger.info("latent_cache_mix part %s: %s, %d windows, %d excluded (%s)", name, cache_dir, len(ds),
                     excluded[name], ranges or "none")
+    if sampling == "uniform":
+        mix = MixedCachedLatentDataset(parts, names, kept)
+        logger.info("latent_cache_mix (uniform, one pass per epoch): %s; %d windows per epoch", ", ".join(
+            f"{n} kept {k.size} ({k.size / len(mix):.1%})" for n, k in zip(names, mix.kept)), len(mix))
+        return mix
     weights = []
     for name, p, k in zip(names, rules, kept):
         if p.get("weight_like_excluded_of") is not None:

@@ -2,7 +2,8 @@
 mix, build the training dataset as ``runtime.run_training`` does, and report the old path's dataset (unchanged:
 the base cache, its full length), each part of the mix (windows, excluded, weight, share), that the excluded base
 episodes are exactly the named tasks' blocks (and one prompt from each), one sample per part (keys, shapes, dtypes
-must agree), and the part shares of the trainer's sampler over the first draws.
+must agree), and the part shares of the trainer's sampler over the first draws. For a ``sampling: uniform`` mix
+(stock training) the sampler is ResumableEpochSampler, and one epoch must cover every kept window exactly once.
 
     python scripts/check_latent_cache_mix.py [--config-name flowmap_robotwin_study] [--mix robotwin_bimodal_replace]
 """
@@ -18,7 +19,7 @@ from omegaconf import OmegaConf
 
 from flexpi.datasets import latent_cache_mix as lcm
 from flexpi.runtime import build_datasets, wrap_latent_cache
-from flexpi.utils.samplers import WeightedResumableEpochSampler
+from flexpi.utils.samplers import ResumableEpochSampler, WeightedResumableEpochSampler
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -50,11 +51,18 @@ def main():
     print(f"old path: {type(ds_old).__name__} over {old.data.latent_cache_dir}, {len(ds_old)} windows, "
           f"dataset_weights={getattr(ds_old, 'dataset_weights', None)}")
     m, _ = wrap_latent_cache(new, train_ds, val_ds)
-    total = sum(m.dataset_weights)
-    for name, part, kept, w in zip(m.part_names, m.parts, m.kept, m.dataset_weights):
-        print(f"part {name}: {len(part)} windows, kept {kept.size}, weight {w:.0f} = {w / total:.2%} of draws, "
-              f"{w / kept.size:.2f} draws per window per epoch")
-    print(f"samples_per_epoch {m.samples_per_epoch} (old epoch {len(ds_old)})")
+    uniform = m.dataset_weights is None
+    if uniform:
+        for name, part, kept in zip(m.part_names, m.parts, m.kept):
+            print(f"part {name}: {len(part)} windows, kept {kept.size} = {kept.size / len(m):.2%} of draws, "
+                  f"1 draw per window per epoch")
+        print(f"sampling uniform: one pass per epoch over {len(m)} windows (old epoch {len(ds_old)})")
+    else:
+        total = sum(m.dataset_weights)
+        for name, part, kept, w in zip(m.part_names, m.parts, m.kept, m.dataset_weights):
+            print(f"part {name}: {len(part)} windows, kept {kept.size}, weight {w:.0f} = {w / total:.2%} of draws, "
+                  f"{w / kept.size:.2f} draws per window per epoch")
+        print(f"samples_per_epoch {m.samples_per_epoch} (old epoch {len(ds_old)})")
 
     base = m.parts[0]
     ep = lcm.window_episodes(base)
@@ -76,9 +84,15 @@ def main():
         print(f"  {key:26s} {shapes} {dtypes}" + ("" if ok else "   <-- MISMATCH"))
     print("bimodal sample prompt:", samples[1]["prompt"][:120])
 
-    sampler = WeightedResumableEpochSampler(m.per_dataset_num_frames, m.dataset_weights, args.draws, seed=42,
-                                            batch_size=1, num_processes=1)
-    counts = Counter(m.locate(i)[0] for i in sampler)
+    if uniform:
+        epoch = list(ResumableEpochSampler(m, seed=42, batch_size=1, num_processes=1))
+        print(f"one epoch of the trainer's sampler covers every kept window exactly once: "
+              f"{sorted(epoch) == list(range(len(m)))}")
+        counts = Counter(m.locate(i)[0] for i in epoch[:args.draws])
+    else:
+        sampler = WeightedResumableEpochSampler(m.per_dataset_num_frames, m.dataset_weights, args.draws, seed=42,
+                                                batch_size=1, num_processes=1)
+        counts = Counter(m.locate(i)[0] for i in sampler)
     print("sampler draws by part:", {m.part_names[p]: f"{n / args.draws:.2%}" for p, n in sorted(counts.items())})
 
 
