@@ -151,6 +151,33 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
         self.far_slot_shift = target[1] - slot[1]
         return target
 
+    def _move_traced(self, place, paired, label):
+        """Run a place (approach, descent, release) and a one-action move of the other arm as move(place, paired)
+        does, one place action per move call, tracing both shoes after each. move() pairs the two arms' actions by
+        index (the paired move with the approach, then descent and release alone), so this is the same motion with
+        the same saved paths. Diagnostic only."""
+        arm, actions = place
+        if not actions:  # planning already failed: as the original call
+            self.move(place, paired)
+            return
+        for step, action in enumerate(actions):
+            if step == 0:
+                self.move((arm, [action]), paired)
+            else:
+                self.move((arm, [action]))
+            self._trace(f"{label}{step}_{action.action}")
+
+    def _trace(self, stage):
+        """Diagnostics only (reads state, draws no random numbers): both shoes' positions and headings."""
+        if not hasattr(self, "hold_trace"):
+            self.hold_trace = []
+        self.hold_trace.append({
+            "stage": stage,
+            "left_shoe": [round(float(v), 4) for v in self.left_shoe.get_pose().p],
+            "right_shoe": [round(float(v), 4) for v in self.right_shoe.get_pose().p],
+            "heading": [round(self._heading(self.left_shoe), 1), round(self._heading(self.right_shoe), 1)],
+        })
+
     @staticmethod
     def _heading(shoe):
         # heading of the shoe's functional x axis in the table plane; in the box it must match the slot's x axis,
@@ -170,6 +197,7 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
             },
         )
         self.far_slot_shift = None  # set by _far_slot_target (left_first), reported in success_detail
+        self.hold_trace = []  # diagnostics only (success_detail)
         left_arm_tag = ArmTag("left")
         right_arm_tag = ArmTag("right")
         # Shared prefix, the base task's: grasp both shoes simultaneously, then lift both
@@ -203,20 +231,22 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
         # First arm places while the second moves to its waiting pose: outward by WAIT_DX, level in y with its own
         # slot, gripper top-down (see the module docstring for why y is the slot's).
         wait_dy = float(target[str(second)][1] - self.get_arm_pose(second)[1])
-        self.move(
+        self._move_traced(
             place[str(first)],
             self.move_by_displacement(second,
                                       x=self.WAIT_DX if second == "right" else -self.WAIT_DX,
                                       y=wait_dy,
                                       quat=GRASP_DIRECTION_DIC["top_down"]),
+            label="first",
         )
         if second == "right":
             # the left shoe has landed (the gripper opening takes 300 steps): aim the far-slot shoe at the room left
             place["right"] = place_shoe("right", self._far_slot_target(target["right"]))
         # First arm returns to its origin while the second places (the base task's overlap)
-        self.move(self.back_to_origin(first), place[str(second)])
+        self._move_traced(place[str(second)], self.back_to_origin(first), label="second")
 
         self.delay(3)
+        self._trace("end")
 
         # no arm placeholder and no order: the instruction names the shoes and the box only
         self.info["info"] = {
@@ -240,6 +270,7 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
             out[name + "_dz"] = float(p[2] - (box_z + 0.01))
             out[name + "_heading_deg"] = self._heading(actor)
         out["far_slot_shift"] = getattr(self, "far_slot_shift", None)
+        out["trace"] = getattr(self, "hold_trace", [])
         out["left_open"] = bool(self.is_left_gripper_open())
         out["right_open"] = bool(self.is_right_gripper_open())
         return out
