@@ -134,6 +134,7 @@ class stack_blocks_three_anyorder(BimodalMixin, Base_Task):
         )
         self.last_gripper = None
         self.last_actor = None
+        self.hold_trace = []  # diagnostics only: every block's position after each move (success_detail)
         for c in order:
             self.pick_and_place_block(blocks[c])
         # no arm placeholders and no order: the instruction names the three blocks and the stack only
@@ -151,8 +152,10 @@ class stack_blocks_three_anyorder(BimodalMixin, Base_Task):
             )
         else:
             self.move(self.grasp_actor(block, arm_tag=arm_tag, pre_grasp_dis=0.09))
+        self._trace("grasp", arm_tag)
 
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07))
+        self._trace("lift", arm_tag)
 
         if self.last_actor is None:
             target_pose = [0, -0.13, 0.75 + self.table_z_bias, 0, 1, 0, 0]
@@ -169,11 +172,26 @@ class stack_blocks_three_anyorder(BimodalMixin, Base_Task):
                 dis=0.,
                 pre_dis_axis="fp",
             ))
+        self._trace("place", arm_tag)
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07))
+        self._trace("retreat", arm_tag)
 
         self.last_gripper = arm_tag
         self.last_actor = block
         return str(arm_tag)
+
+    def _trace(self, stage, arm_tag):
+        """Diagnostics only (reads state, draws no random numbers): every block's position, the plan status and both
+        gripper values after a move, to place the r2 place failures (pick_and_place_block:162) at a move."""
+        self.hold_trace.append({
+            "stage": stage,
+            "arm": str(arm_tag),
+            "plan_ok": bool(self.plan_success),
+            "blocks": {c: [round(float(v), 4) for v in b.get_pose().p]
+                       for c, b in (("r", self.block1), ("g", self.block2), ("b", self.block3))},
+            "gripper": [round(float(self.robot.get_left_gripper_val()), 3),
+                        round(float(self.robot.get_right_gripper_val()), 3)],
+        })
 
     def _by_height(self):
         p = {"r": self.block1.get_pose().p, "g": self.block2.get_pose().p, "b": self.block3.get_pose().p}
@@ -194,6 +212,7 @@ class stack_blocks_three_anyorder(BimodalMixin, Base_Task):
             "bottom_xy_minus_target": [float(p[lo][0] - self.STACK_XY[0]), float(p[lo][1] - self.STACK_XY[1])],
             "left_open": bool(self.is_left_gripper_open()),
             "right_open": bool(self.is_right_gripper_open()),
+            "trace": getattr(self, "hold_trace", []),
         }
 
     def check_success(self):
