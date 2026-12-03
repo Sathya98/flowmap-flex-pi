@@ -62,6 +62,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
         # handover history, reset per episode (load_actors runs in every setup_demo)
         self.mic_rest_z = float(self.microphone.get_pose().p[2])
         self.first_lifter = None
+        self.hold_trace = []  # diagnostics only: the microphone's state after each move (success_detail)
 
     def play_once(self):
         mic_xy = self.microphone.get_pose().p[:2]
@@ -80,6 +81,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
                 contact_point_id=self.GRASP_CONTACTS,
                 pre_grasp_dis=0.1,
             ))
+        self._trace("grasp")
         self.move(
             self.move_by_displacement(
                 grasp_arm_tag,
@@ -88,6 +90,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
                       if grasp_arm_tag == "left" else GRASP_DIRECTION_DIC["front_left"]),
                 move_axis="arm",
             ))
+        self._trace("lift")
         self._observe_lift()
         self.move(
             self.place_actor(
@@ -100,6 +103,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
                 is_open=False,
                 constrain="free",
             ))
+        self._trace("carry")
         self._observe_lift()  # before the receiver closes; a no-op once recorded
         self.move(
             self.grasp_actor(
@@ -108,11 +112,14 @@ class handover_mic_either(BimodalMixin, Base_Task):
                 contact_point_id=self.RECEIVE_CONTACTS,
                 pre_grasp_dis=0.1,
             ))
+        self._trace("receive")
         self.move(self.open_gripper(grasp_arm_tag))
+        self._trace("release")
         self.move(
             self.move_by_displacement(grasp_arm_tag, z=0.07, move_axis="arm"),
             self.move_by_displacement(handover_arm_tag, x=0.05 if handover_arm_tag == "right" else -0.05),
         )
+        self._trace("retreat")
 
         # no arm placeholders ({a}, {b} in the base): the instruction must not name the arm
         self.info["info"] = {"{A}": f"018_microphone/base{self.microphone_id}"}
@@ -131,6 +138,25 @@ class handover_mic_either(BimodalMixin, Base_Task):
             return None
         tcp = self._tcp(arm)
         return min(float(np.linalg.norm(np.asarray(c, dtype=float)[:3] - tcp)) for c in contacts)
+
+    def _trace(self, stage):
+        """Append the microphone's state after a move: height, functional point 0, gripper values and every body but
+        the table touching it (grippers, arm links, clutter), so a drop can be placed between two moves. Reads only."""
+        touching = set()
+        for contact in self.scene.get_contacts():
+            names = (contact.bodies[0].entity.name, contact.bodies[1].entity.name)
+            if "018_microphone" in names:
+                other = names[1] if names[0] == "018_microphone" else names[0]
+                if other != "table":
+                    touching.add(other)
+        self.hold_trace.append({
+            "stage": stage,
+            "mic_z": round(float(self.microphone.get_pose().p[2]), 4),
+            "fp0": [round(float(v), 4) for v in self.microphone.get_functional_point(0)[:3]],
+            "gripper": [round(float(self.robot.get_left_gripper_val()), 3),
+                        round(float(self.robot.get_right_gripper_val()), 3)],
+            "touching": sorted(touching),
+        })
 
     def _observe_lift(self):
         """Record the first arm that lifts the microphone (see the module docstring); once set it never changes."""
@@ -165,6 +191,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
             "right_open": bool(self.is_right_gripper_open()),
             "left_close": bool(self.is_left_gripper_close()),
             "right_close": bool(self.is_right_gripper_close()),
+            "trace": self.hold_trace,
         }
 
     def check_success(self):
