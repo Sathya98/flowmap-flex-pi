@@ -41,10 +41,6 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
     TARGET_CLEARANCE = 0.16  # base 0.13; 2 x rim radius 0.068 + 0.024
     BOWL_Y_MAX = 0.10  # base 0.15; the lift after the grasp fails beyond ~0.105 (reach)
     SPAWN_TRIES = 1000  # draws per bowl before the scene is rejected
-    # base 0: the gripper opened 1.8 cm above the bowl's resting spot (target = previous bowl + 0.05, nested bowls rest
-    # 3.18 cm apart) and kicked the stack in 31 of 514 places (r3 step trace: 27 of 29 first breaks at the opening,
-    # not the descent); release 2 cm higher onto a stack so the fingers open clear of the lower rim (drop ~3.8 cm)
-    PLACE_RELEASE_DIS = 0.02
 
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
@@ -132,7 +128,7 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
             arm_tag=arm_tag,
             functional_point_id=0,
             pre_dis=0.09,
-            dis=self.PLACE_RELEASE_DIS if self.las_arm is not None else 0,  # first bowl: onto the table, as the base
+            dis=0,
             constrain="align",
         )
         # executed one action per move call (for one arm, move() plans and runs its actions one by one, so motion
