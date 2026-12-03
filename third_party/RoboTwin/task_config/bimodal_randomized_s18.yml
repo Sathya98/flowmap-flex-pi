@@ -1,0 +1,42 @@
+# Shard 18 of bimodal_randomized.yml, added 2026-12-03 to grow every variant to 500 randomized + 50 clean (s0..s7 are
+# the first collection's 200). Generated from bimodal_randomized_s7.yml; edit bimodal_randomized.yml instead. Seeds from
+# seed_start upward: offset by 2500 from the k*10000 starts of s0..s7 and the clean shards, below the eval harness's
+# 100000 * (1 + seed). Save path <save_path>/<task>/bimodal_randomized_s18.
+# if you want to modify the config, please check the following tutorial first:
+# https://robotwin-platform.github.io/doc/usage/configurations.html
+render_freq: 0
+episode_num: 25
+use_seed: false
+save_freq: 15
+embodiment: [aloha-agilex]
+language_num: 100
+domain_randomization:
+  random_background: true
+  cluttered_table: true
+  clean_background_rate: 0.02
+  random_head_camera_dis: 0
+  random_table_height: 0.03
+  random_light: true
+  crazy_random_light_rate: 0.02
+camera:
+  head_camera_type: D435
+  wrist_camera_type: D435
+  collect_head_camera: true
+  collect_wrist_camera: true
+data_type:
+  rgb: true
+  third_view: false
+  depth: true
+  pointcloud: false
+  observer: false
+  endpose: true
+  qpos: true
+  mesh_segmentation: false
+  actor_segmentation: false
+pcd_down_sample_num: 1024
+pcd_crop: true
+save_path: ./data
+clear_cache_freq: 5
+collect_data: true
+eval_video_log: true
+seed_start: 52500
