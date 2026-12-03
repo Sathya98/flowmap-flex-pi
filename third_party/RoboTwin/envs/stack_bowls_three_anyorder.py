@@ -25,7 +25,6 @@ Changes vs base:
 - info["info"] = {"{A}": bowl model}, as in the base.
 """
 import itertools
-import os
 from copy import deepcopy
 from ._base_task import Base_Task
 from .utils import *
@@ -42,12 +41,13 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
     TARGET_CLEARANCE = 0.16  # base 0.13; 2 x rim radius 0.068 + 0.024
     BOWL_Y_MAX = 0.10  # base 0.15; the lift after the grasp fails beyond ~0.105 (reach)
     SPAWN_TRIES = 1000  # draws per bowl before the scene is rejected
-    # Probe r5 A/B experiment (removed once it decides): BOWLS_EXPERIMENT selects one candidate fix for the stack being
-    # knocked apart at a release (r2-r4). "" = current code; "depen" = cap the bowls' depenetration velocity (PhysX
-    # default unlimited, 1e32: overlapping convex pieces of two nested bowls are pushed apart at any speed); "depen_iters"
-    # = depen + 30 solver position iterations for the bowls (default 10); "iters" = the 30 iterations alone; "low_release" = stack target 0.035 above the
-    # bowl below instead of 0.05 (release ~0.5 cm instead of ~2 cm above the resting spot, straight down).
-    EXPERIMENT = os.environ.get("BOWLS_EXPERIMENT", "")
+    # Physics of the three bowls (set in load_actors). With PhysX's defaults (max depenetration velocity unlimited, 1e32;
+    # 10 solver position iterations) a nested bowl, released onto the stack, often blew it apart (bowls thrown 1-4 m):
+    # r3 31/514 places, r5 control 20/381. A/B on the same seeds (r5, 21 scenes): cap + iterations 0/262 breaks and
+    # 19/21 all-six vs control 13/21; the cap alone (9/21) or a lower release (7/21) were worse. Fresh seeds (r6):
+    # cap + iterations 0/252 breaks, all-six 0.952 (21); iterations alone 12/300, 0.80 (25). Both are needed.
+    BOWL_MAX_DEPENETRATION_VELOCITY = 0.3  # m/s
+    BOWL_SOLVER_POSITION_ITERATIONS = 30
 
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
@@ -94,14 +94,11 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         self.bowl1 = create_bowl(bowl_pose_lst[0])  # nearest (smallest y)
         self.bowl2 = create_bowl(bowl_pose_lst[1])
         self.bowl3 = create_bowl(bowl_pose_lst[2])  # farthest
-        if self.EXPERIMENT in ("depen", "depen_iters", "iters"):
-            for bowl in (self.bowl1, self.bowl2, self.bowl3):
-                for component in bowl.actor.get_components():
-                    if isinstance(component, sapien.physx.PhysxRigidDynamicComponent):
-                        if self.EXPERIMENT in ("depen", "depen_iters"):
-                            component.set_max_depenetration_velocity(0.3)
-                        if self.EXPERIMENT in ("depen_iters", "iters"):
-                            component.set_solver_position_iterations(30)
+        for bowl in (self.bowl1, self.bowl2, self.bowl3):
+            for component in bowl.actor.get_components():
+                if isinstance(component, sapien.physx.PhysxRigidDynamicComponent):
+                    component.set_max_depenetration_velocity(self.BOWL_MAX_DEPENETRATION_VELOCITY)
+                    component.set_solver_position_iterations(self.BOWL_SOLVER_POSITION_ITERATIONS)
 
         self.add_prohibit_area(self.bowl1, padding=0.07)
         self.add_prohibit_area(self.bowl2, padding=0.07)
@@ -168,7 +165,7 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         for c in order:
             self.move_bowl(bowls[c], target)
             # the next bowl goes 0.05 m above the one just placed (base rule, read from its actual pose)
-            target = bowls[c].get_pose().p + [0, 0, 0.035 if self.EXPERIMENT == "low_release" else 0.05]
+            target = bowls[c].get_pose().p + [0, 0, 0.05]
         self.info["info"] = {"{A}": "002_bowl/base3"}
         return self.info
 
@@ -198,7 +195,6 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
             "left_open": bool(self.is_left_gripper_open()),
             "right_open": bool(self.is_right_gripper_open()),
             "trace": self.hold_trace,
-            "experiment": self.EXPERIMENT,
         }
 
     def check_success(self):
