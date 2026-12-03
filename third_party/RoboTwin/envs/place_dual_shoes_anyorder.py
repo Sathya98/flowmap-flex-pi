@@ -47,7 +47,7 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
             is_static=True,
         )
 
-        shoe_id = np.random.choice([i for i in range(10)])
+        shoe_id = np.random.choice(self.SHOE_IDS)  # base: all 10 models; 4, 7, 9 excluded (see SHOE_IDS)
         self.shoe_id = shoe_id
 
         # left shoe
@@ -123,6 +123,11 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
     # counter-clockwise 120-158 deg turns (heading 112-150) left the placed shoe spun by the returning gripper (4 of 7).
     # Resample both bands: 28 % of right-shoe headings (the r1 rule, |heading - 90| in [22, 60], was 21 %).
     RIGHT_HEADING_BANDS = ((25.0, 90.0), (112.0, 150.0))  # deg, heading of the shoe's functional x axis
+    # Shoe models (041_shoe base0-9): 4, 7 and 9 are never used, in collection or evaluation (load_actors is the only
+    # place a model is drawn; eval_policy builds this same class). Probes r1-r4 (136 scenes): left_first, the base
+    # order, passed 16/37 with them vs 89/99 with the others (every round: r1 4/9 vs 25/29, r2 4/8 vs 20/23, r3 6/11
+    # vs 19/20, r4 2/9 vs 25/27); model 9 sometimes stays stuck in the opened gripper. Decided by the user 2026-12-03.
+    SHOE_IDS = (0, 1, 2, 3, 5, 6, 8)
 
     @classmethod
     def _long_right_turn(cls, pose):
