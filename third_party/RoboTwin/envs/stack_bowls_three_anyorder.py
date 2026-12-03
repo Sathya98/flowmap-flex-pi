@@ -15,6 +15,10 @@ Changes vs base:
   bowls front to back, so the bowls still standing while it places are the farther ones; other orders leave the
   nearer ones, which sit closer to the target (Monte Carlo, rim gap < 2 cm while some bowl is placed: 20% of
   base-zone scenes for "nmf"/"nfm", 29% for "mnf"/"mfn", 42% for "fnm"/"fmn"; 0% for all at 0.16);
+- spawn: every bowl at y <= 0.10 (base 0.15). The 0.1 m lift right after the grasp is out of reach beyond that
+  (probe r1: all 93 failed lifts had the bowl at y 0.106-0.149, none of 664 lifts at y <= 0.104 failed; the grasp
+  itself failed at y 0.104-0.106 in 2 scenes). At most SPAWN_TRIES draws per bowl (Monte Carlo: the last bowl's
+  acceptance is >= 1.8%, so the bound is not reached in practice); past it the scene is rejected like an unstable one;
 - arm rule (side of the bowl), grasp contact per arm, lift 0.1, place offsets and back_to_origin when the arm
   switches: as in the base;
 - success: the base check sorts the bowls by height, so it is order-free and kept unchanged;
@@ -35,6 +39,8 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
     BRANCHES = tuple("".join(p) for p in itertools.permutations("nmf"))  # nmf nfm mnf mfn fnm fmn
     TARGET_XY = (0.0, -0.1)
     TARGET_CLEARANCE = 0.16  # base 0.13; 2 x rim radius 0.068 + 0.024
+    BOWL_Y_MAX = 0.10  # base 0.15; the lift after the grasp fails beyond ~0.105 (reach)
+    SPAWN_TRIES = 1000  # draws per bowl before the scene is rejected
 
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
@@ -45,7 +51,7 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         for i in range(3):
             bowl_pose = rand_pose(
                 xlim=[-0.3, 0.3],
-                ylim=[-0.15, 0.15],
+                ylim=[-0.15, self.BOWL_Y_MAX],
                 qpos=[0.5, 0.5, 0.5, 0.5],
                 ylim_prop=True,
                 rotate_rand=False,
@@ -57,12 +63,16 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
                         return False
                 return True
 
+            tries = 1
             while (abs(bowl_pose.p[0]) < 0.09
                    or np.sum(pow(bowl_pose.p[:2] - np.array(self.TARGET_XY), 2)) < self.TARGET_CLEARANCE**2
                    or not check_bowl_pose(bowl_pose)):
+                if tries >= self.SPAWN_TRIES:
+                    raise UnStableError(f"bowl {i + 1}: no free spawn pose in {tries} draws")
+                tries += 1
                 bowl_pose = rand_pose(
                     xlim=[-0.3, 0.3],
-                    ylim=[-0.15, 0.15],
+                    ylim=[-0.15, self.BOWL_Y_MAX],
                     qpos=[0.5, 0.5, 0.5, 0.5],
                     ylim_prop=True,
                     rotate_rand=False,
