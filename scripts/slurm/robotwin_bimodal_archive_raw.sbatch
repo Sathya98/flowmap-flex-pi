@@ -27,7 +27,7 @@ SRC="${SRC:-/scratch-shared/sbhethanabhotl1/robotwin_bimodal/raw}"
 DST="${DST:-data/robotwin_bimodal_raw}"
 mkdir -p "$DST/_manifests"
 echo "[archive] $SRC -> $DST start=$(date) node=$(hostname)"
-EXCL=(--exclude='.cache/' --exclude='bimodal_bench*/' --exclude='bimodal_probe*/')
+EXCL=(--exclude='.cache/' --exclude='.claim*/' --exclude='bimodal_bench*/' --exclude='bimodal_probe*/')
 rsync -a "${EXCL[@]}" "$SRC/" "$DST/"; rc=$?
 echo "[archive] rsync exit $rc at $(date)"
 python3 - "$SRC" "$DST" "${SLURM_JOB_ID:-local}" <<'EOF'
@@ -41,7 +41,7 @@ for task in sorted(os.listdir(src)):
         s, d = os.path.join(src, task, shard), os.path.join(dst, task, shard)
         n_files = n_bytes = 0
         for root, dirs, files in os.walk(s):
-            dirs[:] = [x for x in dirs if x != ".cache"]
+            dirs[:] = [x for x in dirs if x != ".cache" and not x.startswith(".claim")]
             for f in files:
                 p = os.path.join(root, f)
                 q = os.path.join(d, os.path.relpath(p, s))

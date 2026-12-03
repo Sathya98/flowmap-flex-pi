@@ -29,8 +29,12 @@
 #   sbatch scripts/slurm/robotwin_bimodal_collect.sbatch                       # the six, first-collection shards
 #   sbatch --export=ALL,CONFIGS="$(printf 'bimodal_randomized_s%d ' $(seq 8 13))" ...   # top-up shards
 #   sbatch --export=ALL,TASKS="stack_bowls_three_anyorder ...",CONFIGS="..." ...
-# GPU: A100 (user, 2026-11-01). Memory caps the collectors at 3 per 40 GB A100 (4-6 GB each, ~8 GB while cuRobo
-# builds; 72 CPUs / 12 = 6 per collector); spp 32 kept (user, 2026-11-02).
+#   sbatch -p gpu_h100 --cpus-per-task=64 --export=ALL,TASKS=...,CONFIGS=... ...   # same units: jobs share the work
+# GPU: A100 or H100 (A100 user 2026-11-01; H100 too since 2026-12-03, user: "switching to a few h100s"). One render
+# (3 cameras RGB-D, spp 32, one simulator) takes 282 ms on an A100 and 189 ms on an H100
+# (runs/diagnostics/eval_speed/2754840{3,4}), ~1.5x, about the SBU price ratio. Collectors per GPU default to 3 on a
+# 40 GB A100 and 4 on an 80+ GB H100 (PARALLEL_PER_GPU overrides). On gpu_h100 pass --cpus-per-task=64 (64 cores per
+# node). spp 32 kept (user, 2026-11-02, again 2026-12-03).
 set -uo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 [[ -d scripts/slurm ]] || { echo 'Submit from the flowmap-flex-pi root' >&2; exit 2; }
@@ -44,9 +48,12 @@ MAX_SKIPS="${MAX_SKIPS:-3}"   # hung episodes skipped per unit (skip_episodes.js
 # longest first (frames per episode x branches in the gate), so the long units are not the stragglers
 TASKS="${TASKS:-put_two_bottles_dustbin blocks_ranking_rgb_anyorder handover_block_or_direct place_empty_cup_sides move_can_pot_sides click_bell_either}"
 CONFIGS="${CONFIGS:-$(printf 'bimodal_randomized_s%d ' 0 1 2 3 4 5 6 7) bimodal_clean_s0 bimodal_clean_s1}"
-PARALLEL_PER_GPU="${PARALLEL_PER_GPU:-3}"
 META="${META:-data/robotwin_bimodal_v1_meta}"
 NGPU="${NGPU:-$(nvidia-smi -L | wc -l)}"
+# collectors per GPU: 3 on a 40 GB A100 (4-6 GB each, ~8 GB while cuRobo builds), 4 on an 80+ GB H100 (an H100 node
+# has 64 cores for 4 GPUs: 4 cores per collector)
+GPU_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)
+PARALLEL_PER_GPU="${PARALLEL_PER_GPU:-$(( ${GPU_MIB:-0} >= 60000 ? 4 : 3 ))}"
 COLLECTOR="${COLLECTOR:-python script/collect_data_bimodal.py}"   # run from the RoboTwin dir; override only for tests
 SLOTS=$(( NGPU * PARALLEL_PER_GPU ))
 OUT="runs/diagnostics/bimodal_collect_${SLURM_JOB_ID:-local}"
@@ -84,6 +91,30 @@ unit_done() {   # $1 = task, $2 = config: all episodes rendered and all instruct
   [[ -n $n ]] && (( $(ls "$d"/data/*.hdf5 2>/dev/null | wc -l) >= n )) \
     && (( $(ls "$d"/instructions/*.json 2>/dev/null | wc -l) >= n ))
 }
+# Cross-job claims: any number of collect jobs, on either GPU partition, may run over the same unit list at once
+# (submit to gpu_a100 and gpu_h100 and let whichever starts first do the work). A worker runs a unit only after
+# creating <unit>/.claim (mkdir is atomic) with its job id inside; a unit claimed by a job still in the queue is
+# skipped, a claim whose job is gone (timeout, cancel, crash) is moved aside (mv is atomic: one taker wins) and
+# taken over, and the collector resumes the unit from its seed.txt and HDF5. A unit skipped because a live job held
+# it is not revisited; if that job dies first, the next job or a resubmission finishes it.
+job_alive() {   # $1 = job id: true while it is in this user's queue; true as well if squeue fails (never steal blind)
+  local q; q=$(squeue -h -u "$USER" -o %A 2>/dev/null) || return 0
+  grep -qx "$1" <<< "$q"
+}
+claim_unit() {  # $1 = unit dir: claim it for this job, 0 on success
+  local d=$1 me="${SLURM_JOB_ID:-local}" owner
+  mkdir -p "$d"
+  if ! mkdir "$d/.claim" 2>/dev/null; then
+    owner=$(awk '{print $1}' "$d/.claim/owner" 2>/dev/null)
+    [[ -z $owner || $owner == "$me" ]] && return 1       # being claimed right now, or another slot of this job
+    job_alive "$owner" && return 1
+    mv "$d/.claim" "$d/.claim.stale_${owner}_$(date +%s)_$$" 2>/dev/null || return 1
+    mkdir "$d/.claim" 2>/dev/null || return 1
+    echo "[collect] took over $d from ended job $owner"
+  fi
+  echo "$me $(hostname) $$ $(date '+%F %T')" > "$d/.claim/owner"
+}
+release_unit() { rm -rf "$1/.claim"; }
 hung_episode() {  # $1 = unit dir, $2 = config: the episode being rendered when the collector hung, or nothing
   # = the first episode < min(episode_num, seeds) with no HDF5 and not skipped (phase 2 renders in order), and only
   # if its render cache has frames, so a hang in phase 1 or between episodes never skips an episode.
@@ -132,6 +163,10 @@ worker() {      # $1 = slot, $2 = GPU
     read -r t c <<< "$unit"
     if unit_done "$t" "$c"; then echo "[collect] slot $slot: $t $c already complete, skipped"; continue; fi
     d=$RT/data/$t/$c; log=$OUT/${t}_${c}.log
+    if ! claim_unit "$d"; then
+      echo "[collect] slot $slot: $t $c claimed by job $(awk '{print $1}' "$d/.claim/owner" 2>/dev/null), skipped"; continue
+    fi
+    unit_done "$t" "$c" && { release_unit "$d"; echo "[collect] slot $slot: $t $c already complete, skipped"; continue; }
     for (( attempt = 0; attempt <= MAX_SKIPS; attempt++ )); do
       t0=$(date +%s)
       echo "=== attempt $attempt, slot $slot, gpu $gpu, $(hostname), $(date)" >> "$log"
@@ -163,6 +198,7 @@ worker() {      # $1 = slot, $2 = GPU
       fi
       echo "[collect] slot $slot: $t $c $(add_skip "$d" "$ep" "$log")" | tee -a "$OUT/stalled.txt"
     done
+    release_unit "$d"
     (( stalled )) && [[ -n $ep ]] && echo "[collect] slot $slot: $t $c hung in all $(( MAX_SKIPS + 1 )) attempts; skips recorded, unit left incomplete (a resubmission resumes it)" | tee -a "$OUT/stalled.txt"
   done
 }
