@@ -91,6 +91,7 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         self.add_prohibit_area(self.bowl1, padding=0.07)
         self.add_prohibit_area(self.bowl2, padding=0.07)
         self.add_prohibit_area(self.bowl3, padding=0.07)
+        self.hold_trace = []  # diagnostics only: every bowl's position after each move (success_detail)
         target_pose = [-0.1, -0.15, 0.1, -0.05]
         self.prohibited_area.append(target_pose)
         self.bowl1_target_pose = np.array([0, -0.1, 0.76])
@@ -118,7 +119,9 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
                 ),
                 self.back_to_origin(arm_tag=arm_tag.opposite),
             )
+        self._trace("grasp", arm_tag)
         self.move(self.move_by_displacement(arm_tag, z=0.1))
+        self._trace("lift", arm_tag)
         self.move(
             self.place_actor(
                 actor,
@@ -129,7 +132,9 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
                 dis=0,
                 constrain="align",
             ))
+        self._trace("place", arm_tag)
         self.move(self.move_by_displacement(arm_tag, z=0.09))
+        self._trace("retreat", arm_tag)
         self.las_arm = arm_tag
         return arm_tag
 
@@ -148,6 +153,18 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
         self.info["info"] = {"{A}": "002_bowl/base3"}
         return self.info
 
+    def _trace(self, stage, arm_tag):
+        """Diagnostics only (reads state, draws no random numbers): every bowl's position and both gripper values
+        after a move, so a stack knocked apart can be placed at a move (r1: 29 runs, inferred at right-arm places)."""
+        self.hold_trace.append({
+            "stage": stage,
+            "arm": str(arm_tag),
+            "bowls": {c: [round(float(v), 4) for v in b.get_pose().p]
+                      for c, b in (("n", self.bowl1), ("m", self.bowl2), ("f", self.bowl3))},
+            "gripper": [round(float(self.robot.get_left_gripper_val()), 3),
+                        round(float(self.robot.get_right_gripper_val()), 3)],
+        })
+
     def success_detail(self):
         p = {"n": self.bowl1.get_pose().p, "m": self.bowl2.get_pose().p, "f": self.bowl3.get_pose().p}
         lo, mid, hi = sorted(p, key=lambda c: p[c][2])
@@ -161,6 +178,7 @@ class stack_bowls_three_anyorder(BimodalMixin, Base_Task):
             "z_minus_target": [float(p[c][2] - h) for c, h in zip((lo, mid, hi), target_height)],
             "left_open": bool(self.is_left_gripper_open()),
             "right_open": bool(self.is_right_gripper_open()),
+            "trace": self.hold_trace,
         }
 
     def check_success(self):
