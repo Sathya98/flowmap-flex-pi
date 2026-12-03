@@ -19,6 +19,7 @@ class put_two_bottles_dustbin(BimodalMixin, Base_Task):
     TAU = 0.05  # metres; the logistic scale of the lazy-demonstrator prior
     MIN_CLEARANCE = 0.13  # metres; nearer bottle off the farther bottle's path to the dustbin (see load_actors)
     Y_MAX = 0.20
+    PLAN_ATTEMPTS = 3  # planner queries per motion before the motion counts as unplannable (round 10, see setup_demo)
 
     @classmethod
     def far_path_clearance(cls, a, b):
@@ -32,6 +33,36 @@ class put_two_bottles_dustbin(BimodalMixin, Base_Task):
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
         super()._init_task_env_(table_xy_bias=[0.3, 0], **kwags)
+        self.retry_plans(self.robot, self.PLAN_ATTEMPTS)
+
+    @staticmethod
+    def retry_plans(robot, attempts):
+        """Make each per-arm planner query repeat up to ``attempts`` times until it succeeds (round 10).
+
+        Probe r9 (seeds 82500+, 26 stable scenes): 0.769, all six failures a grasp unplannable (play_once:91), always
+        with a bottle in the left-back corner (x <= -0.17, y >= 0.18), where the far-path clearance rule puts many
+        bottles (most of which pass). Re-running the six failing (scene, branch) pairs three times each: five
+        succeeded in 2 or 3 of 3 runs, one (82509 near_first) in none: cuRobo's search is random, and at the edge of
+        the left arm's reach it often misses a path that exists. Only the successful result is returned, and that is
+        what the collector records and the replay reads, so the saved path and the replay stay aligned. The robot
+        object persists across episodes, so the wrappers are installed once (an earlier wrapper is replaced, not
+        nested). Without planning (replay) the planners are not called."""
+        if getattr(robot, "plan_attempts", None) == attempts:
+            return
+        for side in ("left", "right"):
+            plan = getattr(robot, f"{side}_plan_path")
+            original = getattr(plan, "original", plan)
+
+            def retrying(*args, _plan=original, **kwargs):
+                for _ in range(attempts):
+                    result = _plan(*args, **kwargs)
+                    if result.get("status") == "Success":
+                        break
+                return result
+
+            retrying.original = original
+            setattr(robot, f"{side}_plan_path", retrying)
+        robot.plan_attempts = attempts
 
     def load_actors(self):
         def sample_pose():
