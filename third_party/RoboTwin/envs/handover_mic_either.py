@@ -21,8 +21,16 @@ Changes vs the base, and why:
   arm open, a gripper touching the microphone, its functional point 0 above z = 0.92 and on the receiver's side
   of x = 0. A stateless mirror (either arm closed, mic on its side) would pass a one-arm lift that stops at the
   handover pose with the mic just past x = 0; the history requires the handover.
+- Receiver contact (round 3): the base picks the receiving contact nearest the arm's preferred direction, so its
+  approach lands 70-115 deg (horizontal) from the grasping arm's, depending on how the microphone sits in the
+  grasping hand. In round 2 the receiver's grasp pushed the microphone away by 0-0.4 cm when that angle was >= 95 deg
+  (10 runs) and 0.5-1.4 cm below 90 deg (10 runs); the 4 drops followed pushes of 2.6-4.1 cm that tilted it 15-55 deg
+  in the grasping hand. The receiver now takes the contact closest to 105 deg (the middle of the low-push range);
+  the contacts are 45 deg apart and the base's choices spanned 75-109 deg, so this mainly replaces choices below
+  ~82 deg by ones near 120-128 deg (untested). If that contact does not plan, the base's choice.
 """
 import numpy as np
+import transforms3d as t3d
 
 from ._base_task import Base_Task
 from .utils import *
@@ -37,6 +45,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
     LIFT_DZ = 0.03  # metres above the spawn height at which the microphone counts as lifted
     GRASP_CONTACTS = [1, 9, 10, 11, 12, 13, 14, 15]  # base: near the head
     RECEIVE_CONTACTS = [0, 2, 3, 4, 5, 6, 7, 8]  # base: the handle
+    RECEIVE_REL_DEG = 105  # target angle between the receiver's and the grasping arm's approach (round 3)
 
     def setup_demo(self, force_branch=None, **kwags):
         self._init_bimodal(force_branch)
@@ -63,6 +72,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
         self.mic_rest_z = float(self.microphone.get_pose().p[2])
         self.first_lifter = None
         self.hold_trace = []  # diagnostics only: the microphone's state after each move (success_detail)
+        self.receive_record = {}  # diagnostics only: how the receiving contact was chosen (success_detail)
 
     def play_once(self):
         mic_xy = self.microphone.get_pose().p[:2]
@@ -109,9 +119,11 @@ class handover_mic_either(BimodalMixin, Base_Task):
             self.grasp_actor(
                 self.microphone,
                 arm_tag=handover_arm_tag,
-                contact_point_id=self.RECEIVE_CONTACTS,
+                contact_point_id=self._receive_contacts(grasp_arm_tag, handover_arm_tag),
                 pre_grasp_dis=0.1,
             ))
+        self.receive_record["rel_deg_reached"] = round(
+            self._angle_deg(self._ee_approach(grasp_arm_tag), self._ee_approach(handover_arm_tag)), 1)
         self._trace("receive")
         self.move(self.open_gripper(grasp_arm_tag))
         self._trace("release")
@@ -139,6 +151,58 @@ class handover_mic_either(BimodalMixin, Base_Task):
         tcp = self._tcp(arm)
         return min(float(np.linalg.norm(np.asarray(c, dtype=float)[:3] - tcp)) for c in contacts)
 
+    @staticmethod
+    def _horizontal(vector):
+        flat = np.array(vector[:2], dtype=float)
+        return flat / np.linalg.norm(flat)
+
+    @staticmethod
+    def _angle_deg(a, b):
+        return float(np.degrees(np.arccos(np.clip(np.dot(a, b), -1.0, 1.0))))
+
+    def _ee_approach(self, arm):
+        """Horizontal direction of the arm's approach axis (end-effector x, as in move_by_displacement)."""
+        pose = self.robot.get_left_ee_pose() if arm == "left" else self.robot.get_right_ee_pose()
+        return self._horizontal(t3d.quaternions.quat2mat(pose[-4:])[:, 0])
+
+    def _contact_approach(self, contact_id):
+        """Horizontal approach of a grasp at a contact point (x of get_grasp_pose's frame = minus the contact's y)."""
+        matrix = np.asarray(self.microphone.get_contact_point(contact_id, "matrix"), dtype=float)
+        return self._horizontal(-matrix[:3, 1])
+
+    def _receive_contacts(self, grasp_arm, receive_arm):
+        """[i] for the receiving contact whose approach is closest to RECEIVE_REL_DEG from the grasping arm's (among
+        those approaching the midline from the receiver's side), if its grasp plans; else the whole group, i.e. the
+        base's choice. Only queries the planner; without planning (replay) the group is returned unchanged."""
+        group = list(self.RECEIVE_CONTACTS)
+        if not getattr(self, "need_plan", True):
+            return group
+        grasper = self._ee_approach(grasp_arm)
+        inward = 1.0 if receive_arm == "left" else -1.0  # the left arm approaches toward +x, the right toward -x
+        approach = {i: self._contact_approach(i) for i in group}
+        rel = {i: self._angle_deg(grasper, a) for i, a in approach.items() if a[0] * inward > 0}
+        self.receive_record = {"rel_deg": {str(i): round(a, 1) for i, a in rel.items()}, "chosen": None}
+        if not rel:
+            return group
+        best = min(rel, key=lambda i: abs(rel[i] - self.RECEIVE_REL_DEG))
+        pre_pose, _ = self.choose_grasp_pose(self.microphone, receive_arm, pre_dis=0.1,
+                                             contact_point_id=[best]) or (None, None)
+        if pre_pose is None:
+            return group
+        self.receive_record["chosen"] = int(best)
+        return [best]
+
+    def _finger_qpos(self, arm):
+        """Actual finger joint positions (m) of the arm's gripper, from the simulator state."""
+        entity = self.robot.left_entity if arm == "left" else self.robot.right_entity
+        fingers = self.robot.left_gripper if arm == "left" else self.robot.right_gripper
+        try:  # diagnostics only: never let the trace fail a run
+            names = [joint.get_name() for joint in entity.get_active_joints()]
+            qpos = entity.get_qpos()
+            return [round(float(qpos[names.index(joint.get_name())]), 4) for joint, _, _ in fingers]
+        except Exception:
+            return None
+
     def _trace(self, stage):
         """Append the microphone's state after a move: height, functional point 0, gripper values and every body but
         the table touching it (grippers, arm links, clutter), so a drop can be placed between two moves. Reads only."""
@@ -155,6 +219,8 @@ class handover_mic_either(BimodalMixin, Base_Task):
             "fp0": [round(float(v), 4) for v in self.microphone.get_functional_point(0)[:3]],
             "gripper": [round(float(self.robot.get_left_gripper_val()), 3),
                         round(float(self.robot.get_right_gripper_val()), 3)],
+            "fingers": [self._finger_qpos("left"), self._finger_qpos("right")],
+            "mic_quat": [round(float(v), 4) for v in self.microphone.get_pose().q],
             "touching": sorted(touching),
         })
 
@@ -192,6 +258,7 @@ class handover_mic_either(BimodalMixin, Base_Task):
             "left_close": bool(self.is_left_gripper_close()),
             "right_close": bool(self.is_right_gripper_close()),
             "trace": self.hold_trace,
+            "receive": self.receive_record,
         }
 
     def check_success(self):
