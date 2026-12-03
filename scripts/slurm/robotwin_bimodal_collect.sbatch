@@ -22,7 +22,8 @@
 # Resumable: a collector continues from its seed.txt and skips existing HDF5 episodes; resubmit after a timeout
 # (units already complete are skipped without starting a collector; logs are appended).
 # Output under third_party/RoboTwin/data -> /scratch-shared/sbhethanabhotl1/robotwin_bimodal/raw/<task>/<shard>/
-# (14-day purge: convert in time); at the end the ground truth (seed.txt, gate.jsonl, scene_info.json,
+# (14-day purge; robotwin_bimodal_archive_raw.sbatch, queued at job start with afterany, copies it to
+# data/robotwin_bimodal_raw/ in project space); at the end the ground truth (seed.txt, gate.jsonl, scene_info.json,
 # skip_episodes.json, instructions/) is copied to $META/<task>/<shard>/ in project space and the gate report to
 # runs/diagnostics/bimodal_collect_<jobid>/.
 #   sbatch scripts/slurm/robotwin_bimodal_collect.sbatch                       # the six, first-collection shards
@@ -55,6 +56,11 @@ git rev-parse HEAD > "$OUT/git_commit.txt"
 git status --short -- $RT/envs $RT/script $RT/task_config $RT/description > "$OUT/git_status.txt"   # empty = clean tree
 cp "$0" "$OUT/" 2>/dev/null || true
 [[ -L $RT/data ]] || ln -s /scratch-shared/sbhethanabhotl1/robotwin_bimodal/raw "$RT/data"
+# Raw output to project space after this job, however it ends (user, 2026-12-03: keep the raw files; submitted at the
+# start so a timeout cannot skip it). ARCHIVE=0 for tests.
+if [[ ${ARCHIVE:-1} != 0 && -n ${SLURM_JOB_ID:-} ]]; then
+  echo "[collect] archive job $(sbatch --parsable --dependency=afterany:$SLURM_JOB_ID scripts/slurm/robotwin_bimodal_archive_raw.sbatch 2>&1 | tail -1) (afterany:$SLURM_JOB_ID)"
+fi
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv 2>/dev/null
 QUEUE="$OUT/queue.txt"
 : > "$QUEUE"
