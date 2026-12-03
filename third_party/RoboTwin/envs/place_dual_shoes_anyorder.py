@@ -130,6 +130,15 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
         return low <= abs((heading - 90 + 180) % 360 - 180) <= high
 
     @staticmethod
+    def _release_dis(shoe):
+        # Probe r1, left_first: the second shoe failed in 6/12 scenes with models whose grasp point is 2.8-3.0 cm above
+        # the functional point (ids 2, 6, 7, 8, 9), 2/26 with the others (3.6-4.2 cm); the gripper then ends ~1 cm
+        # deeper in the box, its outer finger over the wall. Release so the gripper centre ends no lower than for
+        # ids 0 and 3 (4.0-4.2 cm; base dis 0.02). Raises the release by 1.0-1.2 cm (ids 2/6/7/8/9), 0.4-0.5 cm (1/4/5).
+        offset = shoe.get_contact_point(0, "list")[2] - shoe.get_functional_point(0, "list")[2]
+        return max(0.02, 0.0605 - offset)
+
+    @staticmethod
     def _heading(shoe):
         # heading of the shoe's functional x axis in the table plane; in the box it must match the slot's x axis,
         # which is world -y, i.e. -90 deg
@@ -169,7 +178,7 @@ class place_dual_shoes_anyorder(BimodalMixin, Base_Task):
                 arm_tag=ArmTag(arm),
                 functional_point_id=0,
                 pre_dis=0.07,
-                dis=0.02,
+                dis=self._release_dis(shoe[arm]),
                 constrain="align",
             )
             for arm in ("left", "right")
