@@ -8,6 +8,7 @@ must agree), and the part shares of the trainer's sampler over the first draws. 
     python scripts/check_latent_cache_mix.py [--config-name flowmap_robotwin_study] [--mix robotwin_bimodal_replace]
 """
 import argparse
+import json
 import os
 from collections import Counter
 from pathlib import Path
@@ -74,6 +75,19 @@ def main():
     for task, (lo, _) in zip(spec.exclude_tasks, ranges):
         w = int(np.flatnonzero(ep == lo)[0])
         print(f"  {task:22s} episode {lo}: {bytes(base.cache.array('prompt')[w]).decode()!r}")
+
+    for i in range(1, len(m.parts)):   # variant parts: which tasks their exclude_episodes drop (bimodal sidecar)
+        pspec = new.data.latent_cache_mix.parts[i]
+        dirs = (pspec.get("data_train") or {}).get("dataset_dirs") or []
+        side = Path(dirs[0]) / "meta" / "episode_branches.jsonl" if dirs else None
+        if not pspec.get("exclude_episodes") or side is None or not side.exists():
+            continue
+        task_of = {r["episode_index"]: r["task"] for r in map(json.loads, side.open())}
+        pep = lcm.window_episodes(m.parts[i])
+        gone = set(pep[np.setdiff1d(np.arange(len(m.parts[i])), m.kept[i])].tolist())
+        kept_tasks = Counter(task_of[e] for e in set(pep[m.kept[i]].tolist()))
+        print(f"part {m.part_names[i]}: excluded {len(gone)} episodes, tasks {dict(Counter(task_of[e] for e in gone))}; "
+              f"kept {sum(kept_tasks.values())} episodes of {len(kept_tasks)} tasks: {dict(sorted(kept_tasks.items()))}")
 
     samples = [m.parts[i][int(m.kept[i][0])] for i in range(len(m.parts))]
     for key in samples[0]:
