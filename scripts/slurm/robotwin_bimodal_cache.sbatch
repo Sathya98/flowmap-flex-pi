@@ -22,16 +22,23 @@
 # the text pass, e.g. for a smoke test data.train.dataset_dirs=[X] data.val.dataset_dirs=[X]
 # data.train.text_embedding_cache_dir=Y data.val.text_embedding_cache_dir=Y]
 #   ../tools/hold/hold_run.sh scripts/slurm/robotwin_bimodal_cache.sbatch
+# Split into small jobs that start sooner on a full partition (--stage; default all = the steps above in one job):
+#   text-init (text pass + gate + init, 1 GPU) -> encode --rank R --world W (one rank per 1-GPU job, afterok text-init;
+#   ranks own disjoint window ranges and resume from the done flags) -> verify (afterok every rank). E.g.
+#   sbatch --gpus-per-node=1 --cpus-per-task=16 --mem=120G --time=04:00:00 <this> --config C --out O --stage text-init
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 [[ -d scripts/slurm ]] || { echo 'Submit from the flowmap-flex-pi root' >&2; exit 2; }
 CFG=flowmap_robotwin_bimodal_cache
-out=$PWD/data/latent_cache/robotwin_bimodal_s8_v1 limit=0 overrides=()
+out=$PWD/data/latent_cache/robotwin_bimodal_s8_v1 limit=0 overrides=() stage=all rank='' world=''
 while (( $# )); do
   case $1 in
     --out) out=$(realpath -m "$2"); shift 2 ;;
     --config) CFG=$2; shift 2 ;;   # e.g. flowmap_robotwin34_bimodal_cache (34-D, preview layout); pass --out too
     --limit) limit=$2; shift 2 ;;
+    --stage) stage=$2; shift 2 ;;  # all | text-init | encode | verify
+    --rank) rank=$2; shift 2 ;;    # --stage encode
+    --world) world=$2; shift 2 ;;  # --stage encode
     *=*) overrides+=("$1"); shift ;;
     *) echo "bad argument: $1" >&2; exit 2 ;;
   esac
@@ -43,9 +50,15 @@ mkdir -p slurm_logs
 NGPU=$(nvidia-smi -L | wc -l)
 cpus=${SLURM_CPUS_PER_TASK:-$(nproc)}
 log=slurm_logs/fm-bimodal-cache-${SLURM_JOB_ID:-local}
-echo "[cache] out=$out config=$CFG overrides=[${overrides[*]}] limit=$limit gpus=$NGPU cpus=$cpus rev=$(git rev-parse --short HEAD) $(hostname) $(date)"
+case $stage in
+  all|text-init|verify) ;;
+  encode) [[ $rank =~ ^[0-9]+$ && $world =~ ^[0-9]+$ ]] && (( rank < world )) || { echo "--stage encode needs --rank R --world W, R < W" >&2; exit 2; } ;;
+  *) echo "bad --stage $stage" >&2; exit 2 ;;
+esac
+echo "[cache] stage=$stage${rank:+ rank=$rank/$world} out=$out config=$CFG overrides=[${overrides[*]}] limit=$limit gpus=$NGPU cpus=$cpus rev=$(git rev-parse --short HEAD) $(hostname) $(date)"
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | head -1
 
+if [[ $stage == all || $stage == text-init ]]; then
 # 1. text embeddings (new prompts only; the base cache dir is not touched)
 torchrun --standalone --nproc_per_node="$NGPU" scripts/precompute_text_embeds.py --config-name "$CFG" "${overrides[@]}"
 CUDA_VISIBLE_DEVICES=0 python scripts/precompute_text_embeds.py --config-name "$CFG" "${overrides[@]}" > "$log-text-check.log" 2>&1
@@ -60,6 +73,16 @@ if [[ ! -f $out/manifest.json ]]; then
   CUDA_VISIBLE_DEVICES=0 python scripts/cache_latents.py init --out "$out" --config-name "$CFG" --window-stride 8 \
     "${overrides[@]}"
 fi
+fi   # text-init
+
+if [[ $stage == encode ]]; then
+  [[ -f $out/manifest.json ]] || { echo "[cache] $out has no manifest: run --stage text-init first" >&2; exit 2; }
+  python scripts/cache_latents.py encode --out "$out" --rank "$rank" --world "$world" \
+    --num-workers $(( cpus - 2 )) --batch-size 4 --limit "$limit"
+  echo "[cache] encode rank $rank/$world done at $(date)"
+fi
+
+if [[ $stage == all ]]; then
 pids=()
 for (( r = 0; r < NGPU; r++ )); do
   CUDA_VISIBLE_DEVICES=$r python scripts/cache_latents.py encode --out "$out" --rank $r --world $NGPU \
@@ -69,6 +92,10 @@ done
 rc=0; for p in "${pids[@]}"; do wait "$p" || rc=$?; done
 echo "[cache] encode finished (last nonzero exit: $rc) at $(date)"; tail -n 2 "$log"-encode-r*.log
 (( rc == 0 )) || exit $rc
+fi   # all: encode
+
+if [[ $stage == all || $stage == verify ]]; then
 CUDA_VISIBLE_DEVICES=0 python scripts/cache_latents.py verify --out "$out" --samples 64
 du -sh "$out"
 echo "[cache] done at $(date)"
+fi
