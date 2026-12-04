@@ -482,6 +482,7 @@ def main():
                    for k in range(0, len(m_idx), args.batch)]
         m12 = measure_recoverability(model, samples, seed=args.seed, log=log)
         (out / 'm1m2.json').write_text(json.dumps(m12, indent=1))
+        (out / 'summary.md').write_text(summarize(m12, [], [], meta))   # kept if M3 fails (e.g. OOM on 40 GB)
         log(f'M1/M2 done at {time.perf_counter() - t0:.0f}s')
     else:
         m12 = json.loads((out / 'm1m2.json').read_text())
