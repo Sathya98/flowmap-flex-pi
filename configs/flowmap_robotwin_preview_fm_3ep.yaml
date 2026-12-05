@@ -9,9 +9,19 @@
 # (the authors hold 1e-4 at every batch: 72 in the preview fine-tune preset, 512 in the RoboTwin preset); clip
 # 1.0 as the paper (the repo's train.yaml null is not the reported recipe); 3 epochs of the stride-8 cache =
 # 3 x 4,089 = 12,267 updates. faster-wams notes/flexpi-flowmap-streams.md §11 (2026-12-05).
+# Microbatch (user, 2026-12-05: "even at minimum we should be able to get higher throughput than 2 microbatch
+# size"): 4 per GPU x 12 accumulation x 4 GPUs = the same global batch 192, with the MoT mixed-attention
+# activation checkpointing off (as the upstream task configs train). Probe 30219621
+# (runs/diagnostics/fm3ep_microbatch_probe_20261205, 7 updates each, same frozen code): s/update and peak
+# reserved GiB of 93.6 per H100 were
+#   mb2 + ckpt 16.8 s, 52.5 | mb4 + ckpt 11.0 s, 55.9 | mb8 + ckpt 8.6 s, 73.0 | mb4 no ckpt 7.9 s, 75.2 |
+#   mb8 no ckpt out of memory.
+# So 12,267 updates take ~27 h instead of ~57 h. The epoch is still 4,089 updates: ceil(ceil(784,973 / 16) / 12).
 defaults:
   - flowmap_robotwin_preview_fm
   - _self_
+batch_size: 4
+gradient_accumulation_steps: 12
 wandb:
   name: robotwin-preview-fm-3ep-flex-s42
   group: robotwin-preview-fm
@@ -28,6 +38,7 @@ keep_last_n_weights: 1
 keep_weight_steps: [1000, 2000, 4089, 6000, 8178, 10000, 12267]
 eval_every: 1000
 model:
+  mot_checkpoint_mixed_attn: false
   flex_joint:
     enabled: true
     p_present_video: 0.5
