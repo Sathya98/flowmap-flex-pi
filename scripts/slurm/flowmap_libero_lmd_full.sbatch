@@ -6,10 +6,12 @@
 #SBATCH --ntasks=1
 #SBATCH --gpus-per-node=4
 #SBATCH --cpus-per-task=64
-#SBATCH --mem=384G
+#SBATCH --mem=700G
 #SBATCH --time=24:00:00
 #SBATCH --output=slurm_logs/slurm-%x-%j.out
 #SBATCH --error=slurm_logs/slurm-%x-%j.out
+# 700G of the node's 720 GiB: a 4-GPU job holds the whole H100 node anyway. 384G was host-OOM-killed at a 20 h pause
+# save (preview LSD 28853403, RSS ~373 GiB; faster-wams notes/flexpi-preview-lsd.md 2026-11-07).
 
 set -euo pipefail
 run_dir="${1:?Pass the absolute prepared run directory}"

@@ -1,0 +1,42 @@
+# FM baseline, 3 epochs (user, 2026-12-05: "queue the FM baseline - stock robotwin 3 epochs - this should be
+# the default finetune recipe with the learning rate they specify"). FlexPi's own flow-matching fine-tune from
+# the preview (flowmap_robotwin_preview_fm: flow maps off, per-stream FM shifts 6/6/6/1, bell weight) on the
+# stock 50-task cache robotwin34_preview_s8_v1, with the recipe of the Flex-pi paper's Table 12 (shared by
+# pretraining and every fine-tune): AdamW (0.9, 0.95), lr 1e-4, cosine with 5% linear warmup to 1% of the peak,
+# weight decay 1e-2, global-norm clip 1.0, bf16, and flex-joint (each visual stream present with p 0.5 and read
+# by the action tokens with p 0.5, cross-modal forcing on, at least one stream present).
+# User choices: global batch 192 (our cache recipe: 2 per GPU x 4 H100 x 24 accumulation); lr kept at 1e-4
+# (the authors hold 1e-4 at every batch: 72 in the preview fine-tune preset, 512 in the RoboTwin preset); clip
+# 1.0 as the paper (the repo's train.yaml null is not the reported recipe); 3 epochs of the stride-8 cache =
+# 3 x 4,089 = 12,267 updates. faster-wams notes/flexpi-flowmap-streams.md §11 (2026-12-05).
+defaults:
+  - flowmap_robotwin_preview_fm
+  - _self_
+wandb:
+  name: robotwin-preview-fm-3ep-flex-s42
+  group: robotwin-preview-fm
+learning_rate: 1.0e-4
+max_steps: 12267
+num_epochs: 3
+max_grad_norm: 1.0
+weight_decay: 1.0e-2
+adam_betas: [0.9, 0.95]
+save_every: 500
+keep_last_n_states: 1
+keep_last_n_weights: 1
+# The epoch ends (4089, 8178, 12267) and a few points between them for the flow-map comparisons.
+keep_weight_steps: [1000, 2000, 4089, 6000, 8178, 10000, 12267]
+eval_every: 1000
+model:
+  flex_joint:
+    enabled: true
+    p_present_video: 0.5
+    p_present_dino: 0.5
+    p_present_pointmap: 0.5
+    p_jv: 0.5
+    p_jd: 0.5
+    p_jp: 0.5
+    cross_modal_predict_video: true
+    cross_modal_predict_dino: true
+    cross_modal_predict_pointmap: true
+    share_within_microbatch: false
