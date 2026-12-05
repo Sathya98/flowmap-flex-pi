@@ -3,7 +3,7 @@ from contextlib import contextmanager, nullcontext
 import torch
 
 from .flowmap_self import slice_batch
-from .flowmap import STREAMS, affine_flow_map, map_residuals, training_time_pairs
+from .flowmap import STREAMS, ShiftSchedule, affine_flow_map, map_residuals, training_time_pairs
 
 
 _DEFER_METRICS = False
@@ -26,14 +26,60 @@ def _metric(value):
     return value if _DEFER_METRICS else float(value)
 
 
-def predict_streams(model, state, s, t, context, context_mask, fuse, active):
-    """All heads use the same sigma endpoints, with each head's own timestep units."""
+def stream_schedules(model):
+    """{stream: ShiftSchedule} from ``flow_map.stream_shifts`` ("fm": each stream's FM training shift), or
+    None when every stream sits at the clock itself (one shared sigma)."""
+    shifts = model.flow_map.stream_shifts
+    if shifts is None:
+        return None
+    if shifts == 'fm':
+        shifts = {name: getattr(model, 'train_' + name + '_scheduler').shift for name in STREAMS}
+    return {name: ShiftSchedule(value) for name, value in shifts.items()}
+
+
+def stream_sigmas(model, s, t, names=STREAMS):
+    """Each stream's (sigma_s, sigma_t) for clock times s, t."""
+    schedules = stream_schedules(model)
+    if schedules is None:
+        return {name: (s, t) for name in names}
+    return {name: (schedules[name](s), schedules[name](t)) for name in names}
+
+
+def predict_streams(model, state, s, t, context, context_mask, fuse, active, sigmas=None):
+    """Velocities of the active streams for the jump s -> t, in each head's own timestep units.
+
+    Every stream uses the sigma endpoints s, t, unless ``sigmas`` gives each active stream its own
+    (sigma_s, sigma_t). A model with ``flow_map.stream_shifts`` requires them (``stream_sigmas`` maps clock
+    times), so no caller can silently run every stream on the clock.
+    """
+    if sigmas is None and model.flow_map.stream_shifts is not None:
+        raise ValueError("flow_map.stream_shifts gives each stream its own schedule: pass "
+                         "sigmas=stream_sigmas(model, s, t) (or step with flowmap_step)")
     kwargs = {}
     for name in STREAMS:
-        kwargs['latents_' + name] = state[name].to(model.torch_dtype) if state[name] is not None else None
         n = getattr(model, 'train_' + name + '_scheduler').num_train_timesteps
-        kwargs['timestep_' + name] = s * n if name in active else torch.zeros_like(s)
-        kwargs['timestep_delta_' + name] = (t - s) * n if name in active else torch.zeros_like(s)
+        if name in active:
+            lo, hi = (s, t) if sigmas is None else sigmas[name]
+            kwargs['timestep_' + name] = lo * n
+            kwargs['timestep_delta_' + name] = (hi - lo) * n
+        else:
+            kwargs['timestep_' + name] = torch.zeros_like(s)
+            kwargs['timestep_delta_' + name] = torch.zeros_like(s)
+    return _run_streams(model, state, kwargs, context, context_mask, fuse)
+
+
+def flowmap_step(model, state, lo, hi, context, context_mask, fuse, active):
+    """One flow-map jump of the active streams from clock time lo to hi, each along its own schedule."""
+    sigmas = stream_sigmas(model, lo, hi, active) if model.flow_map.stream_shifts is not None else None
+    velocity = predict_streams(model, state, lo, hi, context, context_mask, fuse, active, sigmas=sigmas)
+    return {name: (affine_flow_map(value, velocity[name], *((lo, hi) if sigmas is None else sigmas[name]))
+                   if name in active else value)
+            for name, value in state.items()}
+
+
+def _run_streams(model, state, kwargs, context, context_mask, fuse):
+    for name in STREAMS:
+        kwargs['latents_' + name] = state[name].to(model.torch_dtype) if state[name] is not None else None
     out = model._predict_joint_noise_unified_impl(
         **kwargs, context=context, context_mask=context_mask, fuse_vae_embedding_in_latents=fuse)
     result = {}
@@ -89,6 +135,72 @@ def reduce_stream(model, name, residual, inputs, keep_batch=False):
         per_sample, torch.ones(b, device=per_sample.device),
         present_mask=None if bf is None else getattr(bf, 'present_' + flag),
         cross_modal_active=False if bf is None else getattr(bf, 'cm_' + flag))
+
+
+# _base_training_loss draws noise, then time, per stream in this order; the FM diagonal follows it so the
+# same seed gives the same draws.
+_FM_DRAW_ORDER = ('video', 'action', 'dino', 'pointmap')
+
+
+def _fm_diagonal_loss(model, inputs, clean, active, action_valid, noise=None):
+    """F2: FlexPi's FM loss on the flow-map model's own diagonal (Δ = 0), per example.
+
+    Each active stream draws its own sigma from its FM training scheduler (video/dino/pointmap shift 6,
+    action 1), is noised as in ``_base_training_loss`` (clean anchors), and its velocity MSE (the flow-map
+    reductions: per-element means, real action channels) is multiplied by the scheduler's bell weight. The
+    branch stays outside the learned weight. Returns the λ- and diagonal_weight-weighted sum over streams
+    [B] and the metrics the off-diagonal branch reports (map residuals and log-variances are 0 here).
+    """
+    from ..flexpi import _mask_padded_action_dims
+    cfg = model.flow_map
+    b = clean['action'].shape[0]
+    device = clean['action'].device
+    state, targets, timesteps = {}, {}, {}
+    for name in _FM_DRAW_ORDER:
+        if name not in active:
+            continue
+        data = clean[name]
+        scheduler = getattr(model, 'train_' + name + '_scheduler')
+        eps = torch.randn_like(data) if noise is None else noise[name].to(data)
+        timestep = scheduler.sample_training_t(b, device, data.dtype)
+        noisy = scheduler.add_noise(data, eps, timestep)
+        target = scheduler.training_target(data, eps, timestep)
+        if name == 'action':
+            noisy, target = _mask_padded_action_dims(noisy, target, inputs.get('action_dim_is_pad'))
+        else:
+            noisy[:, :, 0:1] = data[:, :, 0:1]   # the clean frame-0 anchor
+        state[name], targets[name], timesteps[name] = noisy, target, timestep
+    kwargs = {}
+    for name in STREAMS:
+        step = timesteps.get(name)
+        kwargs['timestep_' + name] = step if step is not None else torch.zeros(b, device=device)
+        kwargs['timestep_delta_' + name] = torch.zeros_like(kwargs['timestep_' + name])
+    full = dict(clean)
+    full.update(state)
+    pred = _run_streams(model, full, kwargs, inputs['context'], inputs['context_mask'],
+                        inputs['fuse_vae_embedding_in_latents'])
+    if action_valid is not None:
+        pred['action'] = pred['action'] * action_valid
+    total = clean['action'].new_zeros(b, dtype=torch.float32)
+    zero = total.new_zeros(())
+    metrics = {}
+    for name in active:
+        loss = reduce_stream(model, name, pred[name] - targets[name].float(), inputs, keep_batch=True)
+        bell = getattr(model, 'train_' + name + '_scheduler').training_weight(timesteps[name]).to(loss)
+        weighted = loss * bell
+        total = total + getattr(model, 'loss_lambda_' + name) * cfg.diagonal_weight * weighted
+        metrics['loss_flowmap_' + name] = _metric(zero)
+        metrics['loss_diagonal_' + name] = _metric(weighted)
+    if cfg.has_time_schedule:
+        metrics['time_max_jump'] = cfg.strip_width_at(getattr(model, '_flowmap_update', 0))
+    metrics['loss_unweighted'] = _metric(total)
+    metrics['self_diagonal_fraction'] = 1.
+    if cfg.uses_time_weighting:
+        if cfg.stream_weighting == 'per_stream':
+            for name in active:
+                metrics['time_logvar_' + name] = _metric(zero)
+        metrics['time_logvar'] = _metric(zero)
+    return total, metrics
 
 
 def training_loss(model, sample, tiled=False, *, times=None, noise=None,
@@ -153,6 +265,24 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         if name not in active and clean[name] is not None:
             clean[name] = clean[name][:, :, :1]
     b = clean['action'].shape[0]
+    # Scatter-padded action channels (a 34-D head on a narrower embodiment) stay exactly 0 in
+    # every state, target and velocity, as in FM training and in the samplers (_zero_padded_action);
+    # the action loss already averages over the real channels only.
+    dims_pad = inputs.get('action_dim_is_pad')
+    action_valid = None
+    if dims_pad is not None:
+        action_valid = (~dims_pad.to(clean['action'].device, torch.bool)).float()
+        action_valid = action_valid[:, None, :] if action_valid.ndim == 2 else action_valid
+    if model._action_dim_mask_trained is not True:
+        if dims_pad is not None and bool(dims_pad.any()):
+            model._action_dim_mask_trained = True
+        elif model._action_dim_mask_trained is None:
+            model._action_dim_mask_trained = False
+    if _self_term == 'diagonal' and cfg.diagonal_law == 'fm':
+        return _fm_diagonal_loss(model, inputs, clean, active, action_valid, noise)
+    # Per-stream schedules on the shared clock (flow_map.stream_shifts); None = every stream at the clock.
+    schedules = stream_schedules(model)
+    sigma = (lambda name, u: u) if schedules is None else (lambda name, u: schedules[name](u))
     if _self_term == 'diagonal':
         # Independent uniform FM times, never the triangle's biased source.
         s = torch.rand(b, device=clean['action'].device, dtype=torch.float32)
@@ -175,19 +305,6 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         noise = {name: torch.randn_like(clean[name]) for name in active}
     elif any(name not in noise or noise[name].shape != clean[name].shape for name in active):
         raise ValueError('Diagnostic noise must match every active stream shape')
-    # Scatter-padded action channels (a 34-D head on a narrower embodiment) stay exactly 0 in
-    # every state, target and velocity, as in FM training and in the samplers (_zero_padded_action);
-    # the action loss already averages over the real channels only.
-    dims_pad = inputs.get('action_dim_is_pad')
-    action_valid = None
-    if dims_pad is not None:
-        action_valid = (~dims_pad.to(clean['action'].device, torch.bool)).float()
-        action_valid = action_valid[:, None, :] if action_valid.ndim == 2 else action_valid
-    if model._action_dim_mask_trained is not True:
-        if dims_pad is not None and bool(dims_pad.any()):
-            model._action_dim_mask_trained = True
-        elif model._action_dim_mask_trained is None:
-            model._action_dim_mask_trained = False
     x = []
     targets = []
     for name in active:
@@ -198,7 +315,7 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         elif action_valid is not None:
             data, target = data * action_valid, target * action_valid
         targets.append(target)
-        x.append(affine_flow_map(data, target, torch.zeros_like(s), s))
+        x.append(affine_flow_map(data, target, torch.zeros_like(s), sigma(name, s)))
     x = tuple(x)
     context, mask = inputs['context'], inputs['context_mask']
     teacher_context, teacher_mask = context.detach(), mask
@@ -210,8 +327,9 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         full = dict(clean)
         full.update(zip(active, state))
         ctx, cmask = (context, mask) if owner is model else (teacher_context, teacher_mask)
+        sigmas = None if schedules is None else {name: (sigma(name, lo), sigma(name, hi)) for name in active}
         result = predict_streams(owner, full, lo, hi, ctx, cmask,
-                                 inputs['fuse_vae_embedding_in_latents'], active)
+                                 inputs['fuse_vae_embedding_in_latents'], active, sigmas=sigmas)
         if action_valid is not None:
             result['action'] = result['action'] * action_valid
         return tuple(result[name] for name in active)
@@ -231,8 +349,9 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
         # FD must not silently become bf16 under the trainer's autocast context.
         guard = torch.autocast(device_type=x[0].device.type, enabled=False) if cfg.dt_method.endswith('_fd') else nullcontext()
         with guard:
+            path = {} if schedules is None else {'schedules': tuple(schedules[name] for name in active)}
             residuals = (tuple(torch.zeros_like(v) for v in x) if _self_term == 'diagonal'
-                         else map_residuals(predict, velocity, x, s, t, cfg, diagnostics=diagnostics))
+                         else map_residuals(predict, velocity, x, s, t, cfg, diagnostics=diagnostics, **path))
             if diagnostics is not None:
                 diagnostics.update(inputs=inputs, active=active, state=x, s=s, t=t,
                                    residuals=tuple(r.detach() for r in residuals))
@@ -242,15 +361,23 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
             per_example = _self_term is not None
             total = x[0].new_zeros(b if per_example else ())
             metrics = {}
+            terms = {}
+            terminal = cfg.terminal_sigma or {}
             for i, name in enumerate(active):
                 residual = residuals[i]
                 if cfg.objective == 'pfmm' and cfg.pfmm_loss_space == 'endpoint':
                     residual = residual * (s-t).view(b, *([1] * (residual.ndim-1)))
+                if name in terminal and _self_term != 'diagonal':
+                    # F4: clean-sample units below the stream's crossover tau (the 1/t teacher gain capped at 1/tau)
+                    scale = (sigma(name, t) / terminal[name]).clamp(max=1.)
+                    residual = residual * scale.view(b, *([1] * (residual.ndim-1))).to(residual.dtype)
                 off = reduce_stream(model, name, residual, inputs, per_example)
                 diag = (reduce_stream(model, name, diagonal[i] - targets[i], inputs, per_example)
                         if diagonal is not None else off.new_zeros(()))
                 weight = getattr(model, 'loss_lambda_' + name)
-                total = total + weight * (cfg.map_weight * off + diagonal_weight * diag)
+                term = weight * (cfg.map_weight * off + diagonal_weight * diag)
+                total = total + term
+                terms[name] = term
                 metrics['loss_flowmap_' + name] = _metric(off)
                 metrics['loss_diagonal_' + name] = _metric(diag)
             if cfg.has_time_schedule:
@@ -259,7 +386,18 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
                 metrics['loss_unweighted'] = _metric(total)
                 if cfg.self_distillation:
                     metrics['self_diagonal_fraction'] = float(_self_term == 'diagonal')
-                if cfg.uses_time_weighting:
+                if cfg.uses_time_weighting and cfg.stream_weighting == 'per_stream':
+                    total, logvars = x[0].new_zeros(b), []
+                    for name in active:
+                        logvar = model.flow_map_loss_weight(name, sigma(name, s), sigma(name, t))
+                        # An example where the stream adds nothing (absent under flex) must not drive its weight.
+                        present = terms[name] != 0
+                        total = total + torch.where(present, logvar.neg().exp() * terms[name] + logvar,
+                                                    torch.zeros_like(logvar))
+                        metrics['time_logvar_' + name] = _metric(logvar)
+                        logvars.append(logvar)
+                    metrics['time_logvar'] = _metric(torch.stack(logvars).mean(0))
+                elif cfg.uses_time_weighting:
                     logvar = model.flow_map_loss_weight(s, t)
                     total = logvar.neg().exp() * total + logvar
                     metrics['time_logvar'] = _metric(logvar)

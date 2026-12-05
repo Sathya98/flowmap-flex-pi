@@ -1,0 +1,12 @@
+# Stream disentangling arm 3 (notes/flexpi-flowmap-streams.md §9): arm 2 + F3, one learned log-variance per
+# stream on the off-diagonal (Σ_i exp(−w_i)·L_i + w_i, each a TimeLossWeight of the stream's own σ's) instead of
+# one weight on the stream sum. Same weight lr (weight_lr_mult 100 = 5e-3) as the shared weight.
+defaults:
+  - flowmap_robotwin_preview_lsd_f12
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-f123-s42
+model:
+  flow_map:
+    stream_weighting: per_stream
+    stream_weight_input: time

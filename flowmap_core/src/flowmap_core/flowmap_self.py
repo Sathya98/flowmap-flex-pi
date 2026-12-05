@@ -73,6 +73,38 @@ class TimeLossWeight(nn.Module):
             return (features @ (w / math.sqrt(w.shape[-1])).T).squeeze(-1)
 
 
+class ScalarLossWeight(nn.Module):
+    """A learned log-variance with no time input: one scalar, starting at 0 (weight 1)."""
+    def __init__(self):
+        super().__init__()
+        self.logvar = nn.Parameter(torch.zeros(()))
+
+    def forward(self, s, t):
+        return self.logvar.float().expand(s.shape[0])
+
+
+class StreamLossWeights(nn.Module):
+    """One learned log-variance per stream: loss = sum_i exp(-w_i) L_i + w_i.
+
+    ``TimeLossWeight`` of that stream's own (s_i, t_i), or a ``ScalarLossWeight``
+    (``time_input=False``). Each stream is normalised by its own expected loss instead of
+    all streams sharing one weight on their sum (faster-wams notes/flexpi-flowmap-streams.md
+    F3; §8.3 there: TimeLossWeight is nearly flat in (s, t), so in practice these are
+    per-stream scales).
+    """
+    def __init__(self, streams, time_input=True):
+        super().__init__()
+        streams = tuple(streams)
+        if not streams or len(set(streams)) != len(streams):
+            raise ValueError("StreamLossWeights needs unique stream names")
+        self.time_input = bool(time_input)
+        self.weights = nn.ModuleDict({name: TimeLossWeight() if self.time_input else ScalarLossWeight()
+                                      for name in streams})
+
+    def forward(self, name, s, t):
+        return self.weights[name](s, t)
+
+
 class BinnedLossNormalizer(nn.Module):
     """Parameter-free stand-in for ``TimeLossWeight``: each example's loss is multiplied by
     ``sg(mean loss over all examples / mean loss of its (s, jump) bin)``.

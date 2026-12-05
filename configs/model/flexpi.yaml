@@ -88,6 +88,12 @@ flow_map:
   detach_derivatives: false   # true: lower-memory expanded semigradient variant
   jvp_attention: explicit     # tvm: fused Triton attention JVP (flowmap_core.jvp_attention)
   fd_eps: 1.0e-4
+  # Stream disentangling (faster-wams notes/flexpi-flowmap-streams.md F1-F4); the defaults are the earlier runs.
+  stream_shifts: null         # F1: null = every stream on the clock; fm = each FM training shift; or {stream: k}
+  diagonal_law: path          # F2: path | fm (FlexPi's FM loss on the diagonal, outside the learned weight)
+  stream_weighting: shared    # F3: shared | per_stream (one learned log-variance per stream)
+  stream_weight_input: time   # F3: time (TimeLossWeight of the stream's own sigmas) | none (a scalar)
+  terminal_sigma: null        # F4: {stream: tau}: residual x min(1, sigma(t)/tau)
 
 video_dit_config:
   has_image_input: false

@@ -1,0 +1,12 @@
+# Stream disentangling arm 5 (notes/flexpi-flowmap-streams.md §9, F6): arm 4 with the grid-majority sampler:
+# 75% of the off-diagonal pairs on the 1- and 2-step inference grids (s at the nodes, t uniform in the clock
+# along each segment), 25% uniform jumps for coverage. The targets are the 1 → 0 jump and the 2-jump sampler.
+defaults:
+  - flowmap_robotwin_preview_lsd_f1234
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-f1234-grid-s42
+model:
+  flow_map:
+    grid_steps: [1, 2]
+    grid_fraction: 0.75

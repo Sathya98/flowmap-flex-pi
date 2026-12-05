@@ -6,9 +6,10 @@ and its adaptation knobs (mode, initialization, LoRA rank/alpha).
 """
 from dataclasses import dataclass
 import math
+from typing import Optional, Union
 
 from flowmap_core.flowmap import (  # noqa: F401  (re-exported for FlexPi callers)
-    FlowMapObjectiveConfig, MapFn, affine_flow_map, delta_timestep, dX_dt_finite_difference,
+    FlowMapObjectiveConfig, MapFn, ShiftSchedule, affine_flow_map, delta_timestep, dX_dt_finite_difference,
     dX_dt_forward_ad, lmd_residual, map_residuals, sample_inference_grid_pairs, sample_level_pair_strip,
     training_time_pairs, tuple_jvp,
 )
@@ -34,6 +35,28 @@ class FlowMapConfig(FlowMapObjectiveConfig):
     # (the earlier runs). Self-distillation, or distillation with
     # distill_learned_time_weighting.
     weight_lr_mult: float = 1.0
+    # Stream disentangling (faster-wams notes/flexpi-flowmap-streams.md §8-§9). Every default is the
+    # earlier runs' behaviour.
+    # F1. Per-stream noise schedules on a shared clock u: stream i sits at sigma_i(u) = k_i u / (1 + (k_i - 1) u).
+    # None: every stream at the clock itself (one shared sigma). "fm": each stream's FM training shift (the
+    # model's train_<stream>_scheduler: video/dino/pointmap 6, action 1), the path the FM joint sampler follows.
+    # Or {stream: shift} for every flow-map stream. Training pairs, the residual and both samplers follow it;
+    # needs schedule_shift 1 (the clock itself is unshifted) and a Lagrangian objective (lsd, lmd).
+    stream_shifts: Optional[Union[str, dict]] = None
+    # F2. The self-distillation diagonal. path: s = t on the off-diagonal's clock, no bell weight, inside the
+    # learned weight (the earlier runs). fm: FlexPi's FM loss on the model's own diagonal (Δ = 0): independent
+    # per-stream sigma from each FM training scheduler, the bell weight, the FM reductions, outside the learned
+    # weight.
+    diagonal_law: str = "path"
+    # F3. shared: one learned weight w(s, t) on the summed loss. per_stream: one learned log-variance per stream,
+    # sum_i exp(-w_i) L_i + w_i, on every term the shared weight covered (the off-diagonal, and the diagonal
+    # unless diagonal_law is fm). stream_weight_input: time = a TimeLossWeight of the stream's own (sigma_s,
+    # sigma_t); none = a scalar.
+    stream_weighting: str = "shared"
+    stream_weight_input: str = "time"
+    # F4. {stream: tau}: that stream's off-diagonal residual x min(1, sigma_i(t) / tau): unchanged above tau,
+    # clean-sample units (the 1/t teacher gain capped at 1/tau) below. None: velocity units everywhere.
+    terminal_sigma: Optional[dict] = None
 
     def __post_init__(self):
         super().__post_init__()
@@ -60,3 +83,41 @@ class FlowMapConfig(FlowMapObjectiveConfig):
         if self.weight_lr_mult != 1.0 and not self.uses_time_weighting:
             raise ValueError("weight_lr_mult needs the learned time loss weight (learned_time_weighting for "
                              "self-distillation, distill_learned_time_weighting otherwise)")
+        self._check_stream_options()
+
+    def _check_stream_options(self):
+        if self.stream_shifts is not None:
+            if isinstance(self.stream_shifts, str):
+                if self.stream_shifts != "fm":
+                    raise ValueError('stream_shifts must be None, "fm" or a {stream: shift} map')
+            else:
+                shifts = {str(k): float(v) for k, v in dict(self.stream_shifts).items()}
+                if not set(shifts) <= set(STREAMS) or not set(self.streams) <= set(shifts):
+                    raise ValueError(f"stream_shifts must give a shift for every flow-map stream {self.streams} "
+                                     f"and name only {STREAMS}")
+                for name, value in shifts.items():
+                    ShiftSchedule(value)   # finite and positive
+                self.stream_shifts = shifts
+            if self.schedule_shift != 1.0:
+                raise ValueError("stream_shifts replace schedule_shift: the shared clock must be unshifted (1)")
+            if self.objective not in ("lsd", "lmd"):
+                raise ValueError("stream_shifts support the Lagrangian objectives (lsd, lmd)")
+            if self.detach_derivatives:
+                raise ValueError("stream_shifts do not support detach_derivatives")
+        if self.diagonal_law not in ("path", "fm"):
+            raise ValueError("diagonal_law must be path or fm")
+        if self.diagonal_law == "fm" and not self.self_distillation:
+            raise ValueError("diagonal_law fm is the self-distillation diagonal branch (lsd, esd, psd_m, psd_u)")
+        if self.stream_weighting not in ("shared", "per_stream"):
+            raise ValueError("stream_weighting must be shared or per_stream")
+        if self.stream_weight_input not in ("time", "none"):
+            raise ValueError("stream_weight_input must be time or none")
+        if self.stream_weighting == "per_stream" and not self.uses_time_weighting:
+            raise ValueError("stream_weighting per_stream needs the learned time loss weight")
+        if self.terminal_sigma is not None:
+            taus = {str(k): float(v) for k, v in dict(self.terminal_sigma).items()}
+            if not set(taus) <= set(self.streams):
+                raise ValueError(f"terminal_sigma names streams outside flow_map.streams {self.streams}")
+            if any(not math.isfinite(v) or not 0 < v <= 1 for v in taus.values()):
+                raise ValueError("terminal_sigma values must be in (0, 1]")
+            self.terminal_sigma = taus or None

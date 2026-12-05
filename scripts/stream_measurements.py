@@ -228,8 +228,8 @@ def midpoint(entries, level=0.5):
 
 class ZeroWeight(nn.Module):
     """Stands in for the learned time weight: exp(-0) * L + 0 = L, so per-stream gradients are raw."""
-    def forward(self, s, t):
-        return torch.zeros_like(s, dtype=torch.float32)
+    def forward(self, *times):   # (s, t), or (stream, s, t) under stream_weighting per_stream
+        return torch.zeros_like(times[-1], dtype=torch.float32)
 
 
 def param_groups(model):

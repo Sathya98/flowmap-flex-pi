@@ -2068,12 +2068,22 @@ class FlexPi(FlexPiBackbone):
             "action": latents_action[0].detach().to(device="cpu", dtype=torch.float32),
         }
 
+    def _flowmap_nodes(self, steps, shift=None):
+        """The K-step flow-map grid on the shared clock. With ``flow_map.stream_shifts`` each stream
+        follows its own schedule along it, so a sampler-wide ``sigma_shift`` has nothing to override."""
+        if self.flow_map.stream_shifts is not None and shift is not None:
+            raise ValueError("flow_map.stream_shifts fix every stream's schedule; sigma_shift cannot override them")
+        return self.flow_map.inference_nodes(steps, self.device, shift)
+
     def _sample_flowmap_action_cache(self, latents, context, context_mask, cache, mask, video_len, steps, shift):
-        nodes = self.flow_map.inference_nodes(steps, self.device, shift)
+        from .helpers.flowmap_training import stream_sigmas
+        nodes = self._flowmap_nodes(steps, shift)
         n = self.infer_action_scheduler.num_train_timesteps
         # Accumulate large jumps in fp32, casting only at the network boundary.
         latents = self._zero_padded_action(latents.float())
         for lo, hi in zip(nodes[:-1], nodes[1:]):
+            if self.flow_map.stream_shifts is not None:   # the action's own schedule on the clock
+                lo, hi = stream_sigmas(self, lo, hi, ('action',))['action']
             velocity = self._predict_action_grad_safe(
                 latents.to(self.torch_dtype), (lo*n).reshape(1), context, context_mask,
                 cache, mask, video_len, timestep_delta_action=((hi-lo)*n).reshape(1))
@@ -2703,6 +2713,14 @@ class FlexPi(FlexPiBackbone):
     def _dino_ckpt_keys(self) -> tuple:
         return self._DINO_CKPT_KEYS
 
+    def _flowmap_resolved_shifts(self):
+        """{stream: shift} of the flow-map streams' clock schedules, or None (every stream on the clock)."""
+        if self.flow_map.stream_shifts is None:
+            return None
+        from .helpers.flowmap_training import stream_schedules
+        schedules = stream_schedules(self)
+        return {name: schedules[name].shift for name in self.flow_map.streams}
+
     def save_checkpoint(self, path, optimizer=None, step=None):
         # A LoRA model saves merged: the stock `mot` keys and shapes, so every
         # loader (resume weights-only, warm start, deploy) reads it unchanged.
@@ -2715,6 +2733,8 @@ class FlexPi(FlexPiBackbone):
         }
         if hasattr(self, "flow_map_loss_weight"):
             payload["flow_map_loss_weight"] = self.flow_map_loss_weight.state_dict()
+        if self.flow_map.enabled:
+            payload["flow_map_stream_shifts"] = self._flowmap_resolved_shifts()
         for key in self._dino_ckpt_keys() + self._mode_ckpt_keys():
             payload[key] = getattr(self, key).state_dict()
         if self.proprio_encoder is not None:
@@ -2740,6 +2760,11 @@ class FlexPi(FlexPiBackbone):
             if saved_scale != self.flow_map.delta_scale:
                 raise ValueError(f"Flow-map checkpoint trained its Δ embedding at delta_scale {saved_scale}; "
                                  f"configured {self.flow_map.delta_scale} would read it at the wrong scale")
+            # Checkpoints from before stream_shifts existed trained every stream on the one clock.
+            saved_shifts = payload.get("flow_map_stream_shifts")
+            if saved_shifts != self._flowmap_resolved_shifts():
+                raise ValueError(f"Flow-map checkpoint trained per-stream shifts {saved_shifts}; configured "
+                                 f"{self._flowmap_resolved_shifts()} (flow_map.stream_shifts) would sample another path")
         if hasattr(self, "flow_map_loss_weight"):
             if "flow_map_loss_weight" in payload:
                 self.flow_map_loss_weight.load_state_dict(payload["flow_map_loss_weight"])
@@ -3315,7 +3340,7 @@ class FlexPi(FlexPiBackbone):
             for name, value in (("video", joint_video), ("dino", joint_dino), ("pointmap", joint_pointmap)):
                 if value and name not in self.flow_map.streams:
                     raise ValueError(f"Cannot generate {name}: it was not trained as a flow-map stream")
-            self.flow_map.inference_nodes(num_inference_steps, self.device, sigma_shift)
+            self._flowmap_nodes(num_inference_steps, sigma_shift)
         # Temporarily override self.joint_* when runtime flags are supplied.
         # Restore on exit so concurrent calls / future calls see the trained
         # defaults again.
@@ -3765,16 +3790,14 @@ class FlexPi(FlexPiBackbone):
             )
 
         if self.flow_map.enabled:
-            from .helpers.flowmap_training import predict_streams
+            from .helpers.flowmap_training import flowmap_step
             active = {"action"}
             active.update(name for name, flag in (("video", self.joint_video), ("dino", dino_denoised), ("pointmap", denoise_pointmap)) if flag)
             state = dict(video=latents_video.float(), dino=latents_dino.float(),
                          pointmap=None if self._pointmap_globally_off else latents_pointmap.float(), action=latents_action.float())
-            nodes = self.flow_map.inference_nodes(num_inference_steps, self.device, sigma_shift)
+            nodes = self._flowmap_nodes(num_inference_steps, sigma_shift)
             for lo, hi in zip(nodes[:-1], nodes[1:]):
-                velocity = predict_streams(self, state, lo.reshape(1), hi.reshape(1), context, context_mask, fuse_flag, active)
-                state = {name: affine_flow_map(value, velocity[name], lo, hi) if name in active else value
-                         for name, value in state.items()}
+                state = flowmap_step(self, state, lo.reshape(1), hi.reshape(1), context, context_mask, fuse_flag, active)
                 state['action'] = self._zero_padded_action(state['action'])
             out = {"action": state['action'][0].detach().float().cpu()}
             if return_stream_latents:

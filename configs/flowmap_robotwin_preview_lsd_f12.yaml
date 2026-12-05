@@ -1,0 +1,12 @@
+# Stream disentangling arm 2 (notes/flexpi-flowmap-streams.md §9): arm 1 (F1, per-stream FM shifts) + F2, the
+# self-distillation diagonal is FlexPi's FM loss on the model's own diagonal (independent per-stream σ from each
+# FM scheduler, the bell weight, outside the learned weight): the objective the preview pretrained on. With F1
+# the off-diagonal reads its teacher on the same per-stream laws (§8.1).
+defaults:
+  - flowmap_robotwin_preview_lsd_f1
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-f12-s42
+model:
+  flow_map:
+    diagonal_law: fm

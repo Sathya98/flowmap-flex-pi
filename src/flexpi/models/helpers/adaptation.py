@@ -100,7 +100,11 @@ def install_adaptation(model):
                     for name, child in list(parent.named_children()):
                         if type(child) is nn.Linear:
                             setattr(parent, name, AdaptedLinear(child, cfg.rank, cfg.lora_alpha, cfg.mode == 'adapter'))
-    if cfg.uses_time_weighting:
+    if cfg.uses_time_weighting and cfg.stream_weighting == 'per_stream':
+        from .flowmap_self import StreamLossWeights
+        model.flow_map_loss_weight = StreamLossWeights(
+            cfg.streams, time_input=cfg.stream_weight_input == 'time').to(model.device)
+    elif cfg.uses_time_weighting:
         from .flowmap_self import TimeLossWeight
         model.flow_map_loss_weight = TimeLossWeight().to(model.device)
     model._flowmap_adaptation_installed = True

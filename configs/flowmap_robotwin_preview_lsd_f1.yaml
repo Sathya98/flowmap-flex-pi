@@ -1,0 +1,14 @@
+# Stream disentangling arm 1 (faster-wams notes/flexpi-flowmap-streams.md §9, Phase 2): the preview LSD recipe
+# (flowmap_robotwin_preview_lsd) + F1, each stream on its FM shift along a shared clock (video/dino/pointmap 6,
+# action 1). Off-diagonal pairs, the residual (R_i = v_i + (Δ_i/σ_i'(t)) dv_i/dt − sg[b_i]), the path
+# diagonal (one clock draw, every stream at its σ_i) and both samplers follow it; the untrained Δ path samples
+# exactly the FM joint sampler. Everything else as the baseline arm.
+defaults:
+  - flowmap_robotwin_preview_lsd
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-f1-s42
+  group: robotwin-preview-streams
+model:
+  flow_map:
+    stream_shifts: fm

@@ -1,0 +1,12 @@
+# Stream disentangling arm 4 (notes/flexpi-flowmap-streams.md §9): arm 3 + F4, each stream's off-diagonal
+# residual × min(1, σ_i(t)/τ_i): velocity units above its crossover τ_i, clean-sample units below (the 1/t
+# teacher gain capped at 1/τ_i). τ: the FLUX crossovers as starting guesses (action 0.05, video 0.07; pointmap
+# as video; DINO at its x0→v floor 0.05), to be replaced by measured ones (D6).
+defaults:
+  - flowmap_robotwin_preview_lsd_f123
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-f1234-s42
+model:
+  flow_map:
+    terminal_sigma: {action: 0.05, video: 0.07, pointmap: 0.07, dino: 0.05}

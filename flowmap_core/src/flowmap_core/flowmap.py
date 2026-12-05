@@ -6,6 +6,10 @@ A model integration subclasses ``FlowMapObjectiveConfig`` with its own fields.
 All generated streams follow one joint sigma trajectory. Time coordinates remain
 float32 even when latent tensors are bfloat16. Teacher and spatial-JVP targets
 are detached; temporal derivatives remain differentiable by default.
+
+Optionally (``map_residuals(..., schedules=...)``, Lagrangian objectives) the times are a
+shared clock u and each stream moves along its own noise schedule sigma_i(u), e.g. the
+FM shift law ``ShiftSchedule``; the default joint trajectory is the identity schedule.
 """
 from dataclasses import dataclass
 import math
@@ -173,6 +177,36 @@ def affine_flow_map(x_s, v_st, sigma_s, sigma_t):
     return x_s + _broadcast_like(sigma_t - sigma_s, x_s) * v_st
 
 
+class ShiftSchedule:
+    """One stream's noise level on a shared clock u in [0, 1]: sigma(u) = k u / (1 + (k - 1) u).
+
+    The FM shift law (the same expression as ``inference_nodes`` and the usual shifted
+    schedulers), so a K-step map sampled on a uniform clock grid visits exactly the shifted
+    K-step FM grid of every stream. k = 1 returns the clock itself, bit for bit, so
+    all-ones schedules reproduce the joint trajectory exactly. Differentiable in u (the
+    Lagrangian JVP runs along the clock).
+    """
+
+    def __init__(self, shift):
+        shift = float(shift)
+        if not math.isfinite(shift) or shift <= 0:
+            raise ValueError(f"Schedule shift must be finite and positive, got {shift}")
+        self.shift = shift
+
+    def __call__(self, u):
+        if self.shift == 1.0:
+            return u
+        return self.shift * u / (1 + (self.shift - 1) * u)
+
+    def derivative(self, u):
+        if self.shift == 1.0:
+            return torch.ones_like(u)
+        return self.shift / (1 + (self.shift - 1) * u) ** 2
+
+    def __repr__(self):
+        return f"ShiftSchedule({self.shift:g})"
+
+
 def dX_dt_finite_difference(map_fn, sigma_t, eps=1e-4, scheme="central"):
     sigma_t = sigma_t.double() if sigma_t.dtype == torch.float64 else sigma_t.float()
     if not 0 < eps < .5:
@@ -291,7 +325,49 @@ def training_time_pairs(cfg, batch_size, device, update=None):
     return training_time_pairs_mixed(cfg, batch_size, device, update)[:2]
 
 
-def map_residuals(predict, teacher, x, s, t, cfg, diagnostics=None):
+def scheduled_lagrangian_residuals(predict, teacher, x, s, t, cfg, schedules, diagnostics=None):
+    """LSD / LMD residuals on a shared clock with one noise schedule per stream.
+
+    s, t are clock times; stream i sits at sigma_i(s) and jumps to sigma_i(t):
+        X_i(s, t) = x_i + (sigma_i(t) - sigma_i(s)) v_i(x; s, t).
+    ``predict`` and ``teacher`` take clock times and map them per stream themselves (so the
+    JVP along the clock reaches every stream's time inputs through its schedule). The
+    Lagrangian condition dX_i/dt = sigma_i'(t) b_i(X; t), divided by sigma_i'(t), gives the
+    residual in each stream's own sigma units:
+        R_i = v_i + (Delta_i / sigma_i'(t)) dv_i/dt - sg[b_i(X; t)],  Delta_i = sigma_i(t) - sigma_i(s).
+    With identity schedules this is ``map_residuals`` term for term (same floats). Stop-
+    gradients as there: teacher detached, temporal JVP differentiable (or the full teacher
+    input gradient for LMD with ``lmd_teacher_gradient='full'``).
+    """
+    if cfg.objective not in ("lmd", "lsd"):
+        raise ValueError("Per-stream schedules support the Lagrangian objectives (lsd, lmd)")
+    if cfg.detach_derivatives:
+        raise ValueError("Per-stream schedules do not support detach_derivatives")
+    if len(schedules) != len(x):
+        raise ValueError("Need one schedule per stream")
+    if cfg.dt_method in ("auto", "ad"):
+        v, dv = tuple_jvp(lambda z: predict(x, s, z), (t,), (torch.ones_like(t),))
+    else:
+        v = predict(x, s, t)
+        plus = predict(x, s, t + cfg.fd_eps)
+        minus = predict(x, s, t - cfg.fd_eps) if cfg.dt_method == "central_fd" else v
+        dv = tuple((a-b)/(2*cfg.fd_eps if cfg.dt_method == "central_fd" else cfg.fd_eps)
+                   for a, b in zip(plus, minus))
+    gain = tuple((schedule(t) - schedule(s)) / schedule.derivative(t) for schedule in schedules)
+
+    def mapped(velocities):
+        return tuple(affine_flow_map(a, b, schedule(s), schedule(t))
+                     for a, b, schedule in zip(x, velocities, schedules))
+
+    if cfg.objective == "lmd" and cfg.lmd_teacher_gradient == "full":
+        target = teacher(mapped(v), t)
+        return tuple(a + _broadcast_like(g, d)*d - b for a, d, b, g in zip(v, dv, target, gain))
+    with torch.no_grad():
+        target = teacher(mapped(v), t)
+    return tuple(a + _broadcast_like(g, d)*d - b.detach() for a, d, b, g in zip(v, dv, target, gain))
+
+
+def map_residuals(predict, teacher, x, s, t, cfg, diagnostics=None, schedules=None):
     """Joint vector-field objectives, returning one residual tensor per stream.
 
     predict(x_tuple, s, t) returns average velocities; teacher(x_tuple,t)
@@ -299,7 +375,13 @@ def map_residuals(predict, teacher, x, s, t, cfg, diagnostics=None):
     Default stopgrad placement follows Boffi 2025 Eq. 94: teacher and spatial
     JVPs are detached, temporal JVPs are differentiable. The optional expanded
     semigradient detaches all derivatives. FM supervision is added by the caller.
+
+    ``schedules`` (one per stream, e.g. ``ShiftSchedule``): s and t are a shared clock and
+    each stream follows its own sigma_i(clock); see ``scheduled_lagrangian_residuals``.
+    None (the default) is the joint trajectory, unchanged.
     """
+    if schedules is not None:
+        return scheduled_lagrangian_residuals(predict, teacher, x, s, t, cfg, schedules, diagnostics)
     h = t - s
     objective = cfg.objective
     if objective in ('lmd', 'lsd', 'emd', 'esd') and not cfg.detach_derivatives:
