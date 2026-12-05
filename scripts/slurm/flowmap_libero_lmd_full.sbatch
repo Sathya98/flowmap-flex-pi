@@ -15,10 +15,14 @@
 
 set -euo pipefail
 run_dir="${1:?Pass the absolute prepared run directory}"
-phase="${2:?Pass hardware or train}"
+phase="${2:?Pass hardware, direct or train}"
 target_steps="${3:-}"
 [[ -z "$target_steps" || "$target_steps" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid training horizon' >&2; exit 2; }
-case "$phase" in hardware|train) ;; *) exit 2 ;; esac
+# hardware: 2 updates + JVP preflight, then chains train segments (new flow-map recipes, unknown memory).
+# direct (user, 2026-12-05: "dont wait for these checks if you dont need to"): a fresh run's first full segment
+# without the 2-update hardware job, for recipes already shown to fit (e.g. the stock FM fine-tune). No JVP
+# preflight; the same validation gate before it chains train segments.
+case "$phase" in hardware|direct|train) ;; *) exit 2 ;; esac
 [[ "$run_dir" = /* ]] || { echo 'Run directory must be absolute' >&2; exit 2; }
 [[ ! -e "$run_dir/STOP" ]] || exit 0
 # Runs from the submit directory: sbatch from the repo root; the env scripts sit next to it.
@@ -131,6 +135,9 @@ fi
 if [[ "$phase" = hardware ]]; then
   [[ "$initial_step" = 0 ]] || { echo 'Hardware phase already has state' >&2; exit 2; }
   overrides+=(stop_after_steps=2 max_runtime_seconds=3600)
+fi
+if [[ "$phase" = direct ]]; then
+  [[ "$initial_step" = 0 && -z "$resume_path" ]] || { echo 'Direct phase starts a fresh run; resume with train' >&2; exit 2; }
 fi
 mkdir -p "$run_dir/launches"
 python - "$run_dir" "$phase" "$initial_step" "$config_name" "$resume_path" "${overrides[@]}" <<'PY'
