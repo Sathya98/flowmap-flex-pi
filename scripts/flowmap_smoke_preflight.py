@@ -86,7 +86,10 @@ def main():
             count += 1
     # A plain FM fine-tune (the flow-map study's baseline arm) runs through the same
     # launcher with flow_map.enabled false; the flow-map checks apply to maps only.
-    assert not cfg.model.flex_joint.enabled
+    # Flow maps train full joint (flex off); an FM fine-tune may keep the paper's
+    # flex-joint recipe (flowmap_robotwin_preview_fm_3ep, user 2026-12-05).
+    if cfg.model.flow_map.enabled:
+        assert not cfg.model.flex_joint.enabled, 'Flow-map runs train full joint: flex_joint must be off'
     if cfg.model.flow_map.enabled:
         assert cfg.model.flow_map.objective in ('pfmm', 'lmd', 'emd', 'lsd', 'esd', 'psd_m', 'psd_u')
         if cfg.model.flow_map.objective in ('lsd', 'esd', 'psd_m', 'psd_u'):
