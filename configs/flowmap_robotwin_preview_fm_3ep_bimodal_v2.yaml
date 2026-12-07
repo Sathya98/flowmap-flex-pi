@@ -1,0 +1,20 @@
+# FM baseline, 3 epochs, on RoboTwin with the bimodal variants v2 (user, 2026-12-08: "queue a 3 epoch run on that
+# data for the FM finetune with the same settings using the preview checkpoint we have"). Identical to
+# flowmap_robotwin_preview_fm_3ep (preview step 190000 = flex-pi/flexpi-pretrain-preview, flow maps off, the Flex-pi
+# paper's Table 12 recipe, flex-joint stream dropout on, global batch 192 = 4 per GPU x 12 accumulation x 4 H100, MoT
+# checkpointing off); only the data and the step count differ.
+# Data: the stock uniform mix robotwin34_bimodal_v2_uniform (faster-wams notes/robotwin-bimodal-tasks.md §7.16):
+# the base preview cache minus the 14 base tasks a variant replaces, plus robotwin34_bimodal_s8_v2 minus
+# handover_mic_either = 36 base + 15 variant tasks, 772,240 windows per epoch, every kept window once per epoch
+# (61.0 % base / 39.0 % variants). Normalisation stats come from the first part (the base cache), as in the stock run.
+# Epoch: ceil(ceil(772,240 / 16) / 12) = 4,023 updates (trainer._estimate_total_train_steps), 3 epochs = 12,069.
+defaults:
+  - flowmap_robotwin_preview_fm_3ep
+  - data/latent_cache_mix: robotwin34_bimodal_v2_uniform
+  - _self_
+wandb:
+  name: robotwin-preview-fm-3ep-flex-bimodalv2-s42
+  group: robotwin-preview-fm
+max_steps: 12069
+# The epoch ends (4023, 8046, 12069) and the same in-between points as the stock run.
+keep_weight_steps: [1000, 2000, 4023, 6000, 8046, 10000, 12069]
