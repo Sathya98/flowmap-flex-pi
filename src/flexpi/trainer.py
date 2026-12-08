@@ -2182,6 +2182,10 @@ class Wan22Trainer:
         _dl_timing = os.environ.get("FLEXPI_DL_TIMING") == "1"
         _dl_threshold_ms = float(os.environ.get("FLEXPI_DL_TIMING_THRESHOLD_MS", "2000"))
         update_metrics = UpdateLossMetrics()
+        # Data wait (always on, 2026-12-08): wall time blocked in next(data_iter) this update, summed and the longest
+        # single wait; logged as the max over ranks (the slowest rank holds the others at the gradient reduction).
+        # Near 0 means the DataLoader keeps ahead of training. Includes the workers' start on a segment's first update.
+        _dw_sum, _dw_max = 0.0, 0.0
         # STEPTIMING harness — env-gated, no-op unless FLEXPI_STEP_TIMING=1.
         # Synchronizes the GPU at each phase boundary and prints one line per
         # microstep: data wait, forward (incl. any JVP), backward (incl. ZeRO
@@ -2273,9 +2277,12 @@ class Wan22Trainer:
                     _st_prof = torch.profiler.profile(activities=[
                         torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA])
                     _st_prof.__enter__()
+            _dw_t0 = time.perf_counter()
             try:
                 _dl_t_fetch = time.perf_counter() if _dl_timing else None
                 sample = next(data_iter)
+                _dw = time.perf_counter() - _dw_t0
+                _dw_sum, _dw_max = _dw_sum + _dw, max(_dw_max, _dw)
                 if _st:
                     _st_td = _st_mark()
                 if _dl_t_fetch is not None:
@@ -2290,6 +2297,7 @@ class Wan22Trainer:
                         )
                 self.batch_in_epoch += 1
             except StopIteration:
+                _dw_sum += time.perf_counter() - _dw_t0
                 self.epoch += 1
                 self.batch_in_epoch = 0
                 if self.train_sampler is not None:
@@ -2372,6 +2380,11 @@ class Wan22Trainer:
                         peaks = self.accelerator.gather(peaks[None]).amax(dim=0).cpu().tolist()
                         update_stats['peak_allocated_gib'] = peaks[0] / 2**30
                         update_stats['peak_reserved_gib'] = peaks[1] / 2**30
+                    if self.log_every > 0 and self.global_step % self.log_every == 0:
+                        waits = loss.new_tensor([[_dw_sum, _dw_max]], dtype=torch.float32)
+                        waits = self.accelerator.gather(waits).amax(dim=0).cpu().tolist()
+                        update_stats['data_wait_s'], update_stats['data_wait_max_s'] = waits
+                    _dw_sum, _dw_max = 0.0, 0.0
                     if self.log_every > 0 and self.global_step % self.log_every == 0 and self.accelerator.is_main_process:
                         # The job's host memory on this node (cgroup v2): the trend the 2026-12-08 host OOM lacked.
                         from .utils.host_memory import host_memory_gib
@@ -2454,7 +2467,8 @@ class Wan22Trainer:
                             wandb_payload[f'train/{key}_microbatch_max'] = values['microbatch_max']
                         wandb_payload['train/update_examples'] = update_stats['examples']
                         for key in ('peak_allocated_gib', 'peak_reserved_gib', 'host_job_gib', 'host_anon_gib',
-                                    'host_file_gib', 'host_file_mapped_gib', 'host_shmem_gib'):
+                                    'host_file_gib', 'host_file_mapped_gib', 'host_shmem_gib',
+                                    'data_wait_s', 'data_wait_max_s'):
                             if key in update_stats:
                                 wandb_payload['performance/' + key] = update_stats[key]
                         # Preserve stream ranges even when W&B is disabled.

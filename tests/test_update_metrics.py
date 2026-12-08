@@ -74,6 +74,10 @@ class UpdateMetricsTests(unittest.TestCase):
         self.assertEqual([r['metrics']['loss']['microbatch_min'] for r in rows],[1.,2.])
         self.assertEqual([r['metrics']['loss']['microbatch_max'] for r in rows],[5.,6.])
         self.assertEqual([r['examples'] for r in rows],[6,6])
+        # Per-update data wait (2026-12-08): non-negative, the longest single wait within the update's total.
+        for r, w in zip(rows, logged):
+            self.assertTrue(0 <= r['data_wait_max_s'] <= r['data_wait_s'] + 1e-9)
+            self.assertEqual(w['performance/data_wait_s'], r['data_wait_s'])
         self.assertEqual(trainer.global_step,2)
 
 
