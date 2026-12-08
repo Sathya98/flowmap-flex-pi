@@ -144,14 +144,13 @@ def main():
     ready = np.flatnonzero(cached.cache.ready())
     positions = np.sort(np.random.default_rng(args.clip_seed).choice(ready, args.clips, replace=False))
     log(f"{torch.cuda.get_device_name()}: {args.clips} clips (seed {args.clip_seed}) from {args.cache}")
-    batches = []
+    # Collated once; inputs are built per checkpoint, after its load. build_inputs appends the proprio token made by
+    # model.proprio_encoder, which load_checkpoint replaces: built before the load (as up to job 27306202), the
+    # token came from the untrained encoder and the models never saw the joint state (found by job 28805308).
+    collated = []
     for start in range(0, len(positions), args.batch_size):
         chunk = positions[start:start + args.batch_size]
-        batch = default_collate([cached[int(p)] for p in chunk])
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            inputs = model.build_inputs(batch)
-        inputs["_seed"] = int(start)
-        batches.append(inputs)
+        collated.append((int(start), default_collate([cached[int(p)] for p in chunk])))
     results = dict(created=datetime.datetime.now().isoformat(), clips=positions.tolist(), config=args.config_name,
                    runs={})
     for spec in args.spec:
@@ -163,6 +162,12 @@ def main():
         model.eval().requires_grad_(False)
         entry = dict(checkpoint=ckpt, jump_input_zero=jump_input_is_zero(model), nfe={})
         log(f"{label}: loaded {ckpt} in {time.perf_counter() - t0:.0f}s (jump input zero: {entry['jump_input_zero']})")
+        batches = []
+        for seed, batch in collated:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                inputs = model.build_inputs(batch)
+            inputs["_seed"] = seed
+            batches.append(inputs)
         for nfe in (int(k) for k in nfes.split(",")):
             t0 = time.perf_counter()
             entry["nfe"][nfe] = evaluate(model, batches, nfe)
