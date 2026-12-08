@@ -131,7 +131,7 @@ class LatentCache(ArrayStore):
     def dino_frame(self, row) -> torch.Tensor:
         """``[C, T]`` DINO features of one cached frame, constant tokens restored."""
         spec = self.manifest["dino"]
-        kept = from_numpy(self.array("dino_frames")[row], "bfloat16")
+        kept = from_numpy(self.rows("dino_frames")[row], "bfloat16")
         const_idx = spec["const_token_idx"]
         if not const_idx:
             return kept
@@ -202,11 +202,13 @@ class CachedLatentDataset(torch.utils.data.Dataset):
             raise RuntimeError(f"Cached window {i} is not encoded yet")
         arrays = c.manifest["arrays"]
         sample = {"idx": int(c.array("windows")[i])}
+        # Data arrays are read with pread (ArrayStore.rows), not the memmap: a persistent worker's map keeps every
+        # touched page resident and charged to the job, ~3 MB per sample (host OOM of FM run 30229294, 2026-12-08).
         for name in c.manifest["window_keys"]:
-            sample[name] = load(arrays[name], c.array(name)[i])
-        sample["cached_input_latents"] = load(arrays["video_latents"], c.array("video_latents")[i])
+            sample[name] = load(arrays[name], c.rows(name)[i])
+        sample["cached_input_latents"] = load(arrays["video_latents"], c.rows("video_latents")[i])
         if "pointmap_latents" in arrays:
-            sample["cached_pointmap_latents"] = load(arrays["pointmap_latents"], c.array("pointmap_latents")[i])
+            sample["cached_pointmap_latents"] = load(arrays["pointmap_latents"], c.rows("pointmap_latents")[i])
         sample["cached_dino_features"] = c.dino_features(i)
         prompt = bytes(c.array("prompt")[i]).decode("utf-8")
         sample["prompt"] = prompt

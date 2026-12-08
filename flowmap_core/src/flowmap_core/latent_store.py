@@ -15,6 +15,7 @@ sample is assembled) lives in the model integration, e.g. FlexPi's
 ``flexpi.datasets.latent_cache.LatentCache``.
 """
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +59,51 @@ def load(spec, a) -> torch.Tensor:
     return from_numpy(a, spec["dtype"], spec.get("source_dtype"))
 
 
+class RowReader:
+    """Read-only rows of a C-ordered ``.npy`` array, each read with ``os.pread`` into a fresh buffer.
+
+    Use it for the large data arrays on the training path instead of the memmap. A memmap keeps every page it has
+    touched mapped and resident in the reading process; on the GPU nodes those pages are charged to the job's memory
+    cgroup, and a persistent DataLoader worker touches the whole cache over an epoch. Reading a row and dropping it
+    with the sample leaves nothing behind (FlexPi FM 3-epoch run 30229294, host OOM after 15.7 h, 2026-12-08).
+    The bytes are identical to the memmap's row.
+    """
+
+    def __init__(self, path):
+        self.path = str(path)
+        header = np.load(self.path, mmap_mode="r")   # maps without touching data pages
+        if header.ndim == 0 or not header.flags.c_contiguous:
+            raise ValueError(f"{self.path}: RowReader needs a C-ordered array with a row axis")
+        self.shape, self.dtype, self.offset = tuple(header.shape), header.dtype, int(header.offset)
+        del header
+        self.row_shape = self.shape[1:]
+        self.row_nbytes = int(np.prod(self.row_shape, dtype=np.int64)) * self.dtype.itemsize
+        self._fd = None
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __getstate__(self):   # a descriptor does not survive pickling (spawned workers reopen it)
+        return {**self.__dict__, "_fd": None}
+
+    def __getitem__(self, i):
+        i = int(i)
+        if i < 0:
+            i += self.shape[0]
+        if not 0 <= i < self.shape[0]:
+            raise IndexError(f"row {i} out of range for {self.path} with {self.shape[0]} rows")
+        if self._fd is None:
+            self._fd = os.open(self.path, os.O_RDONLY)   # pread ignores the file position: safe across fork
+        out = np.empty(self.row_shape, dtype=self.dtype)
+        buf, done, start = memoryview(out.reshape(-1).view(np.uint8)), 0, self.offset + i * self.row_nbytes
+        while done < self.row_nbytes:
+            got = os.preadv(self._fd, [buf[done:]], start + done)
+            if got <= 0:
+                raise OSError(f"{self.path}: short read at row {i} ({done} of {self.row_nbytes} bytes)")
+            done += got
+        return out
+
+
 class ArrayStore:
     """Array store. ``create`` preallocates (sparse), ``open`` memory-maps.
 
@@ -97,6 +143,13 @@ class ArrayStore:
         key = (name, mode)
         if key not in self._arrays:
             self._arrays[key] = np.load(self.root / f"{name}.npy", mmap_mode=mode)
+        return self._arrays[key]
+
+    def rows(self, name):
+        """Read-only row access to a data array without a memory map (``RowReader``); for the training path."""
+        key = (name, "rows")
+        if key not in self._arrays:
+            self._arrays[key] = RowReader(self.root / f"{name}.npy")
         return self._arrays[key]
 
     def done(self, mode="r"):

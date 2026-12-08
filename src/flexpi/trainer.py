@@ -2372,6 +2372,10 @@ class Wan22Trainer:
                         peaks = self.accelerator.gather(peaks[None]).amax(dim=0).cpu().tolist()
                         update_stats['peak_allocated_gib'] = peaks[0] / 2**30
                         update_stats['peak_reserved_gib'] = peaks[1] / 2**30
+                    if self.log_every > 0 and self.global_step % self.log_every == 0 and self.accelerator.is_main_process:
+                        # The job's host memory on this node (cgroup v2): the trend the 2026-12-08 host OOM lacked.
+                        from .utils.host_memory import host_memory_gib
+                        update_stats.update(host_memory_gib())
                     _st_phase("memory_gather")
 
                     current_lr = float(self.optimizer.param_groups[0]["lr"])
@@ -2449,7 +2453,8 @@ class Wan22Trainer:
                             wandb_payload[f'train/{key}_microbatch_min'] = values['microbatch_min']
                             wandb_payload[f'train/{key}_microbatch_max'] = values['microbatch_max']
                         wandb_payload['train/update_examples'] = update_stats['examples']
-                        for key in ('peak_allocated_gib', 'peak_reserved_gib'):
+                        for key in ('peak_allocated_gib', 'peak_reserved_gib', 'host_job_gib', 'host_anon_gib',
+                                    'host_file_gib', 'host_file_mapped_gib', 'host_shmem_gib'):
                             if key in update_stats:
                                 wandb_payload['performance/' + key] = update_stats[key]
                         # Preserve stream ranges even when W&B is disabled.
