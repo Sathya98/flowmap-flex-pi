@@ -1,0 +1,89 @@
+# LSD on the bimodal v2 mix, started from the bimodal FM baseline (user, 2026-12-10: "take the bimodal checkpoint
+# at 1 epoch - and then run LSD on it for the same bimodal dataset for 2 more epochs - this way the map has a good
+# diagonal already for distillation"; "the per channel noise sampling, the flex joint training and also the per
+# channel learned weight"; "the noise start and end sampled should heavily favor the 1 and two jump").
+# faster-wams notes/flexpi-flowmap-streams.md §11 (2026-12-10) has the full table and the reasons.
+#
+# Init: runs/flowmap_preview/robotwin_preview_fm3ep_flex_bimodalv2_mb4_s42_20261208 step 6000 = 1.49 epochs of
+#   FM. No 1-epoch file exists: the baseline saves every 500 updates and kept 1000 / 2000 / 6000 / 9038 (its
+#   epoch ends, 4023 and 8046, are not multiples of 500). Weights only: a fresh optimizer, warmup and schedule.
+# Data: the same uniform mix robotwin34_bimodal_v2_uniform (36 base + 15 variant tasks, 772,240 windows per
+#   epoch), 4,023 updates per epoch at global batch 192; 2 epochs = 8,046 updates.
+# Streams (F1-F3 of the note, all on):
+#   - stream_shifts fm: each stream on its FM noise schedule (video/DINO/pointmap shift 6, action 1) along one
+#     shared clock, in training and in the samplers;
+#   - diagonal_law fm: the diagonal is FlexPi's FM loss exactly as the baseline trains it (independent
+#     per-stream sigma, bell weight, flex-joint), outside the learned weights;
+#   - stream_weighting per_stream: one learned log-variance per stream on the off-diagonal, so each stream's
+#     map loss is rescaled to ~1 (equal weight per stream whatever its raw scale).
+#   terminal_sigma (F4) stays off: its tau values are unmeasured guesses.
+# Flex-joint: the baseline's stream dropout (each visual stream present p 0.5, read by the actions p 0.5,
+#   cross-modal prediction on), one draw per sample used by the student, the JVP and the self-teacher.
+# Off-diagonal pairs: 90% on the 1- and 2-step inference grids (s at a grid node, t uniform along that
+#   segment in the clock: the Lagrangian residual needs the whole segment to pin its end), 10% uniform jumps.
+# Stability, as every LSD run here: Delta embedding scale 10 (base config), learned-weight lr 5e-3 absolute
+#   (weight_lr_mult 100 at lr 5e-5 = 50 at 1e-4), global-norm clip 1.0.
+# lr 5e-5: the FM baseline's own lr at its step 6000 is 5.5e-5 (cosine), so the diagonal continues at the
+#   rate it was training at; it is also the lr of the earlier FlexPi LSD run (FLUX LSD at 1e-4 blew up).
+defaults:
+  - flowmap_robotwin_preview_study
+  - data/latent_cache_mix: robotwin34_bimodal_v2_uniform
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-bimodalv2-streams-flex-grid12-s42
+  group: robotwin-preview-lsd
+pretrained_ckpt: ./runs/flowmap_preview/robotwin_preview_fm3ep_flex_bimodalv2_mb4_s42_20261208/checkpoints/weights/step_006000.pt
+learning_rate: 5.0e-5
+max_steps: 8046
+num_epochs: 2
+max_grad_norm: 1.0
+weight_decay: 1.0e-2
+adam_betas: [0.9, 0.95]
+batch_size: 2
+gradient_accumulation_steps: 24
+save_every: 500
+keep_last_n_states: 1
+keep_last_n_weights: 1
+# Saves land on multiples of 500 and on the last update; 4000 is the save nearest the first epoch's end (4023).
+keep_weight_steps: [1000, 2000, 4000, 6000, 8000, 8046]
+eval_every: 500
+eval_nfes: [1, 2, 4]
+model:
+  flex_joint:
+    enabled: true
+    p_present_video: 0.5
+    p_present_dino: 0.5
+    p_present_pointmap: 0.5
+    p_jv: 0.5
+    p_jd: 0.5
+    p_jp: 0.5
+    cross_modal_predict_video: true
+    cross_modal_predict_dino: true
+    cross_modal_predict_pointmap: true
+    share_within_microbatch: false
+  flow_map:
+    enabled: true
+    objective: lsd
+    streams: [action, video, dino, pointmap]
+    mode: full
+    delta_scale: 10.0
+    schedule_shift: 1.0
+    strip_width: 1.0
+    stream_shifts: fm
+    diagonal_law: fm
+    stream_weighting: per_stream
+    stream_weight_input: time
+    terminal_sigma: null
+    learned_time_weighting: true
+    weight_lr_mult: 100.0     # 5e-3 absolute at learning_rate 5e-5
+    self_diagonal_fraction: 0.75
+    diagonal_weight: 1.0
+    map_weight: 1.0
+    time_sampling: uniform_jump
+    grid_steps: [1, 2]
+    grid_fraction: 0.9
+    jvp_attention: tvm
+    dt_method: ad
+    detach_derivatives: false
+    # One EMA with a ~1,000-update horizon for the 8k-update run.
+    ema_decays: [0.999]

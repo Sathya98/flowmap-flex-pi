@@ -253,6 +253,69 @@ class StreamSwitchTests(unittest.TestCase):
             self.assertTrue(math.isfinite(float(loss)))
         self.assertLess(raw[-2], raw[0])
 
+    def flex_flags(self, model):
+        """Two samples in different regimes, cross-modal prediction on (the released recipe)."""
+        from flexpi.models.helpers.flex_joint import FlexBatchFlags
+        t = lambda *v: torch.tensor(v, dtype=torch.bool, device=model.device)
+        return FlexBatchFlags(present_v=t(True, False), present_d=t(False, True), present_p=t(True, True),
+                              j_v=t(True, False), j_d=t(False, True), j_p=t(True, False),
+                              cm_v=True, cm_d=True, cm_p=True)
+
+    def test_fm_diagonal_is_the_fm_loss_under_flex(self):
+        """F2 under flex-joint (stream dropout, cross-modal prediction on): still _base_training_loss."""
+        data = batch()
+        model = set_fm_shifts(self.model(diagonal_law='fm'))
+        model._batch_flex = self.flex_flags(model)
+        try:
+            model.zero_grad(set_to_none=True)
+            torch.manual_seed(11)
+            base, parts = model._base_training_loss(data)
+            base.backward()
+            base_grads = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+            loss, metrics, grads = run(model, data, 'diagonal', seed=11)
+        finally:
+            model._batch_flex = None
+        torch.testing.assert_close(loss.mean(), base.detach(), rtol=1e-5, atol=1e-7)
+        for name in ALL:
+            torch.testing.assert_close(torch.tensor(metrics['loss_diagonal_' + name]),
+                                       torch.tensor(parts['loss_' + name]), rtol=1e-5, atol=1e-7)
+        self.assertEqual(set(grads), set(base_grads))
+        for name in grads:
+            torch.testing.assert_close(grads[name], base_grads[name], rtol=1e-4, atol=1e-6)
+        # The regime reached the network: full joint gives another loss on the same draws.
+        full, _, _ = run(model, data, 'diagonal', seed=11)
+        self.assertGreater(float((full.mean() - loss.mean()).abs()), 1e-6)
+
+    def test_bimodal_streams_recipe_optimizes_under_flex(self):
+        """configs/flowmap_robotwin_preview_lsd_bimodal_v2_streams: per-stream shifts, FM diagonal, per-stream
+        weights, 90% grid (1, 2), flex-joint regimes drawn per sample."""
+        torch.manual_seed(7)
+        model = set_fm_shifts(self.model(stream_shifts='fm', diagonal_law='fm', stream_weighting='per_stream',
+                                         grid_steps=(1, 2), grid_fraction=.9))
+        fj = model.flex_joint
+        fj.enabled = True
+        for name in ('video', 'dino', 'pointmap'):
+            setattr(fj, 'p_present_' + name, .5)
+            setattr(fj, 'cross_modal_predict_' + name, True)
+        fj.p_jv = fj.p_jd = fj.p_jp = .5
+        data = batch()
+        optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=1e-4)
+        seen = set()
+        for step in range(8):
+            optimizer.zero_grad()
+            mixed = dict(data, _flowmap_diagonal_mask=torch.tensor([step % 2 == 0, False]))
+            loss, metrics = model.training_loss(mixed)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+            optimizer.step()
+            self.assertTrue(math.isfinite(float(loss)))
+            seen |= set(metrics)
+        self.assertIsNone(model._batch_flex)
+        for name in ALL:
+            self.assertIn('time_logvar_' + name, seen)
+            self.assertIn('loss_flowmap_' + name, seen)
+            self.assertIn('loss_diagonal_' + name, seen)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
