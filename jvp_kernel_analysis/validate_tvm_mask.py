@@ -16,6 +16,9 @@ Needs only flowmap_core and one CUDA GPU (no model, no data). Stages (``--skip``
   timing    Forward + backward of one attention call (RoboTwin joint attention: 1,193 tokens, 24 heads,
             head dim 128): explicit, row groups, in-kernel mask; full joint (one shared mask) and
             flex-joint (a different mask per sample) at batch 2 and 4. Median ms and peak memory.
+  poison    Row-group and in-kernel paths again on free memory filled with 0x7f bytes: a buffer entry that a
+            kernel reads without writing it, or an output entry it leaves unwritten, is invisible on fresh
+            (zero) memory and shows here. Pass: finite and equal to the clean run to rounding.
 
     python jvp_kernel_analysis/validate_tvm_mask.py --out runs/diagnostics/tvm_mask_validation_x
 """
@@ -214,6 +217,64 @@ def stage_unmasked(device, out, rev):
     return results
 
 
+# --------------------------------------------------------------------------------------------- poison
+def poison(device, gib=24):
+    """Fill the allocator's free blocks with the byte 0x7f and release them: the next ``torch.empty`` returns that
+    memory (3.4e38 read as bf16 or float32). A kernel that reads a buffer entry it never wrote, or leaves an output
+    entry unwritten, then shows up as an inf, a NaN or a huge value; on fresh memory (zeros, as a test in a new
+    process usually sees) the same defect is invisible."""
+    blocks = []
+    try:
+        blocks.append(torch.full((gib * GiB,), 0x7f, dtype=torch.uint8, device=device))
+    except torch.OutOfMemoryError:
+        blocks.append(torch.full((gib * GiB // 4,), 0x7f, dtype=torch.uint8, device=device))
+    for size in (256, 4096, 65536, 600_000):       # the small pool (blocks below 1 MiB)
+        blocks.extend(torch.full((size,), 0x7f, dtype=torch.uint8, device=device) for _ in range(256))
+    del blocks
+
+
+def stage_poison(device):
+    """Every path twice on the same inputs, the second time on poisoned free memory. Pass: the second run is finite
+    and equals the first to rounding (1e-2 of the output's largest value)."""
+    full = block_mask(SIZES, FULL_JOINT, device)
+    S = full.shape[0]
+    jobs = [(name, mask, b, h, sq, sk, d) for name, mask, b, h, sq, sk, d in cases(device)]
+    jobs += [("no_mask_1193", None, 2, 24, S, S, 128), ("no_mask_129_257", None, 2, 4, 129, 257, 64)]
+    names = ("o", "tangent") + tuple("d" + n for n in NAMES)
+    results, ok = {}, True
+    for index, (name, mask, batch, heads, seq_q, seq_kv, dim) in enumerate(jobs):
+        tensors, weights = inputs(batch, heads, seq_q, seq_kv, dim, device, seed=500 + index)
+        entry = {}
+        for label, fn in (("row_groups", groups_jvp), ("in_kernel", kernel_jvp)):
+            if mask is None and label == "in_kernel":
+                continue                           # without a mask both labels are the same mask-free call
+            if label == "row_groups" and mask is not None and mask.dim() == 4 and mask.shape[1] > 1:
+                continue
+            try:
+                torch.cuda.empty_cache()
+                clean = run(fn, tensors, weights, mask, torch.bfloat16)
+                worst, bad = 0.0, []
+                for repeat in range(2):
+                    poison(device)
+                    dirty = run(fn, tensors, weights, mask, torch.bfloat16)
+                    for n, a, b in zip(names, dirty, clean):
+                        scale = float(b.float().abs().max())
+                        diff = float((a.float() - b.float()).abs().max()) if bool(torch.isfinite(a).all()) else float("inf")
+                        worst = max(worst, diff / max(scale, 1e-12))
+                        if not diff <= 1e-2 * max(scale, 1e-12) and n not in bad:
+                            bad.append(n)
+                    del dirty
+                entry[label] = dict(worst_relative_difference=worst, outputs_changed=bad)
+                ok &= not bad
+            except Exception as error:             # noqa: BLE001
+                entry[label] = {"error": f"{type(error).__name__}: {error}"[:300]}
+                ok = False
+        results[name] = entry
+        log(f"  poison {name}: {json.dumps(entry)}")
+    results["pass"] = ok
+    return results
+
+
 # --------------------------------------------------------------------------------------------- masked
 def cases(device):
     reg = regimes(device)
@@ -334,7 +395,7 @@ def stage_timing(device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--skip", nargs="*", default=[], choices=["unmasked", "masked", "timing"])
+    parser.add_argument("--skip", nargs="*", default=[], choices=["unmasked", "masked", "timing", "poison"])
     parser.add_argument("--reference-rev", default="49e3662",
                         help="git revision holding the kernels as vendored (before the mask)")
     args = parser.parse_args()
@@ -347,7 +408,8 @@ def main():
                                           text=True).stdout.strip())
     log(json.dumps(report))
     for name, stage in (("unmasked", lambda: stage_unmasked(device, args.out, args.reference_rev)),
-                        ("masked", lambda: stage_masked(device)), ("timing", lambda: stage_timing(device))):
+                        ("masked", lambda: stage_masked(device)), ("timing", lambda: stage_timing(device)),
+                        ("poison", lambda: stage_poison(device))):
         if name in args.skip:
             continue
         log(f"== {name}")
@@ -358,7 +420,7 @@ def main():
             traceback.print_exc()
             report[name] = {"pass": False, "error": f"{type(error).__name__}: {error}"[:2000]}
         (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    verdict = {name: report[name].get("pass") for name in ("unmasked", "masked") if name in report}
+    verdict = {name: report[name].get("pass") for name in ("unmasked", "masked", "poison") if name in report}
     log(f"VERDICT {json.dumps(verdict)}")
     sys.exit(0 if all(v for v in verdict.values()) else 1)
 

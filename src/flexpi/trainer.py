@@ -2334,6 +2334,22 @@ class Wan22Trainer:
                 batch_tensor = sample['action'] if 'action' in sample else sample['video']
                 update_metrics.add(loss, loss_dict, int(batch_tensor.shape[0]))
                 self.accelerator.backward(self._backward_loss(loss))
+                if os.environ.get("FLEXPI_GRAD_TRACE") == "1":
+                    # Diagnostic: this rank's share of the accumulated, rank-averaged gradient after each microstep
+                    # (ZeRO-2 keeps it in optimizer.averaged_gradients until the step; the sum of the squares over
+                    # the ranks is the square of the global norm so far). Empty on an update's last microstep, where
+                    # backward has already stepped: that total is the logged grad_norm.
+                    _gt_engine = getattr(self.accelerator, "deepspeed_engine_wrapped", None)
+                    _gt_avg = getattr(getattr(getattr(_gt_engine, "engine", None), "optimizer", None),
+                                      "averaged_gradients", None) or {}
+                    _gt_sq = [g.detach().float().pow(2).sum() for group in _gt_avg.values() if group is not None
+                              for g in group]
+                    _gt_mask = sample.get('_flowmap_diagonal_mask')
+                    print("[GRADTRACE] rank=%d update=%d micro=%d diagonal=%s loss=%.6g cum_sq=%.6g tensors=%d" % (
+                        self.accelerator.process_index, self.global_step, self._flowmap_microstep - 1,
+                        "na" if _gt_mask is None else "%.2f" % float(torch.as_tensor(_gt_mask).float().mean()),
+                        float(loss.detach().float()), float(torch.stack(_gt_sq).sum()) if _gt_sq else float("nan"),
+                        len(_gt_sq)), flush=True)
                 if _st:
                     _st_prev = (_st_t0, _st_td, _st_tf, _st_mark())
                     _st_n += 1
