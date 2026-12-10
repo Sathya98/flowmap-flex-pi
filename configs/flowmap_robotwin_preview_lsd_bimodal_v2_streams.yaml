@@ -85,5 +85,7 @@ model:
     jvp_attention: tvm
     dt_method: ad
     detach_derivatives: false
-    # One EMA with a ~1,000-update horizon for the 8k-update run.
-    ema_decays: [0.999]
+    # Evaluation EMAs as in the WM runs (user, 2026-12-10): horizons of ~200 and ~1,000 updates. They start at
+    # the init weights without warmup, so 0.999 is still 37% init at update 1,000 (0.995: 0.7%); both are
+    # saved next to the raw weights, and training and the previews use the raw weights.
+    ema_decays: [0.995, 0.999]
