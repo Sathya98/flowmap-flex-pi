@@ -39,8 +39,14 @@ num_epochs: 2
 max_grad_norm: 1.0
 weight_decay: 1.0e-2
 adam_betas: [0.9, 0.95]
-batch_size: 2
-gradient_accumulation_steps: 24
+# Microbatch 3 x 16 accumulation x 4 H100 = 192: the fastest setting that fits in the timing check of 2026-12-10
+# (runs/diagnostics/lsd_bimodal_flex_timing_20261210: third update 26.0 s at 3 x 16 against 35.5 s at 2 x 24;
+# 81.8 GiB reserved of 93.1; 4 x 12 runs out of memory). 4 of the 16 microsteps per update are off-diagonal.
+batch_size: 3
+gradient_accumulation_steps: 16
+# One segment on hold 30388037 (ends 2026-12-15 01:40; a hold run cannot chain a continuation): pause with a
+# full-state save after 113 h if the run is not done by then.
+max_runtime_seconds: 406800
 save_every: 500
 keep_last_n_states: 1
 keep_last_n_weights: 1
