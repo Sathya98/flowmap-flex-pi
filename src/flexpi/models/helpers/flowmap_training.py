@@ -392,8 +392,9 @@ def training_loss(model, sample, tiled=False, *, times=None, noise=None,
                         logvar = model.flow_map_loss_weight(name, sigma(name, s), sigma(name, t))
                         # An example where the stream adds nothing (absent under flex) must not drive its weight.
                         present = terms[name] != 0
-                        total = total + torch.where(present, logvar.neg().exp() * terms[name] + logvar,
-                                                    torch.zeros_like(logvar))
+                        total = total + torch.where(
+                            present, cfg.stream_weight_scale * (logvar.neg().exp() * terms[name] + logvar),
+                            torch.zeros_like(logvar))
                         metrics['time_logvar_' + name] = _metric(logvar)
                         logvars.append(logvar)
                     metrics['time_logvar'] = _metric(torch.stack(logvars).mean(0))

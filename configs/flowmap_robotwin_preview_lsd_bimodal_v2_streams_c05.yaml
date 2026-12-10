@@ -1,0 +1,21 @@
+# The bimodal streams LSD recipe (flowmap_robotwin_preview_lsd_bimodal_v2_streams) with the weighted off-diagonal
+# terms held at 0.05 per stream instead of 1. NOT LAUNCHED: written 2026-12-10 as option (a) after the first run
+# (robotwin_preview_lsd_bimodalv2_streams_flex_mb3_s42_20261210) lost its diagonal in 500 updates; the user decides.
+# faster-wams notes/flexpi-flowmap-streams.md §11, entry "Update 528".
+#
+# Why: the per-stream learned weights settle at exp(-w_i) = 1 / L_i. The raw off-diagonal losses start at 0.02-0.05,
+#   so the weights went to 11-39x and each stream's weighted term to ~1: ~4 on the off-diagonal against ~0.23 for
+#   the FM diagonal, which sits outside the learned weights. The gradient norm ran at 5-20 with the clip at 1.0
+#   (FM diagonal alone: 0.12), and the diagonal degraded past the untuned preview on the visual streams.
+# What changes: stream_weight_scale 0.05. The streams are still equalised among themselves (each weighted term
+#   0.05), and the four together are ~0.2, the FM diagonal's own sum. 0.05 is set from the first run's logs, not
+#   from a sweep. Everything else is the parent config.
+# Not addressed: the DINO-led off-diagonal spike during warmup (updates 241-260 at lr 3.2e-5 in the first run).
+defaults:
+  - flowmap_robotwin_preview_lsd_bimodal_v2_streams
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-bimodalv2-streams-flex-grid12-c05-s42
+model:
+  flow_map:
+    stream_weight_scale: 0.05

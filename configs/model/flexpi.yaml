@@ -93,6 +93,7 @@ flow_map:
   diagonal_law: path          # F2: path | fm (FlexPi's FM loss on the diagonal, outside the learned weight)
   stream_weighting: shared    # F3: shared | per_stream (one learned log-variance per stream)
   stream_weight_input: time   # F3: time (TimeLossWeight of the stream's own sigmas) | none (a scalar)
+  stream_weight_scale: 1.0    # F3: per_stream only, c * (exp(-w_i) L_i + w_i): each weighted term settles at c
   terminal_sigma: null        # F4: {stream: tau}: residual x min(1, sigma(t)/tau)
 
 video_dit_config:

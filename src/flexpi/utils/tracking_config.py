@@ -16,7 +16,8 @@ def tracking_config(cfg):
         'model.flow_map.distill_learned_time_weighting', 'model.flow_map.learned_time_weighting',
         'model.flow_map.delta_scale', 'model.flow_map.weight_lr_mult',
         'model.flow_map.stream_shifts', 'model.flow_map.diagonal_law', 'model.flow_map.stream_weighting',
-        'model.flow_map.stream_weight_input', 'model.flow_map.terminal_sigma',
+        'model.flow_map.stream_weight_input', 'model.flow_map.stream_weight_scale',
+        'model.flow_map.terminal_sigma',
     )
     result = {}
     for field in fields:

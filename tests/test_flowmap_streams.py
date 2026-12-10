@@ -197,6 +197,30 @@ class StreamSwitchTests(unittest.TestCase):
         self.assertAlmostEqual(float(weighted.mean()), expected, places=5)
         self.assertAlmostEqual(float(raw.mean()), sum(metrics['loss_flowmap_' + n] for n in ALL), places=5)
 
+    def test_stream_weight_scale_sets_the_weighted_terms(self):
+        """c * (exp(-w_i) L_i + w_i): the same weights, each weighted term at c times its value."""
+        data = batch()
+        logvars = dict(video=.3, dino=-.7, pointmap=1.1, action=-.2)
+        results = {}
+        for scale in (1., .05):
+            torch.manual_seed(0)
+            model = self.model(stream_weighting='per_stream', stream_weight_input='none', stream_weight_scale=scale)
+            with torch.no_grad():
+                for name, value in logvars.items():
+                    model.flow_map_loss_weight.weights[name].logvar.fill_(value)
+            torch.manual_seed(1)
+            results[scale] = run(model, data, 'offdiagonal')
+        (plain, plain_metrics, plain_grads), (scaled, metrics, grads) = results[1.], results[.05]
+        torch.testing.assert_close(scaled, .05 * plain, rtol=1e-5, atol=1e-8)
+        for name in ALL:
+            self.assertAlmostEqual(metrics['loss_flowmap_' + name], plain_metrics['loss_flowmap_' + name], places=6)
+            key = f'flow_map_loss_weight.weights.{name}.logvar'
+            torch.testing.assert_close(grads[key], .05 * plain_grads[key], rtol=1e-4, atol=1e-9)
+        with self.assertRaises(ValueError):
+            self.model(stream_weight_scale=.05)
+        with self.assertRaises(ValueError):
+            self.model(stream_weighting='per_stream', stream_weight_scale=0.)
+
     def test_terminal_sigma_scales_the_end_of_the_jump(self):
         """F4: residual x min(1, sigma(t)/tau), on the stream's own schedule."""
         data = batch(b=3)

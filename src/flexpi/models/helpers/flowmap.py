@@ -54,6 +54,11 @@ class FlowMapConfig(FlowMapObjectiveConfig):
     # sigma_t); none = a scalar.
     stream_weighting: str = "shared"
     stream_weight_input: str = "time"
+    # per_stream only: a constant c on the weighted terms, c * (exp(-w_i) L_i + w_i). The weights still settle at
+    # exp(-w_i) = 1 / L_i, so each stream's weighted term settles at c instead of 1. With diagonal_law fm the
+    # diagonal is outside the learned weights at its raw scale, and c sets the off-diagonal branch against it
+    # (map_weight cannot: it sits inside the learned weight, which cancels it).
+    stream_weight_scale: float = 1.0
     # F4. {stream: tau}: that stream's off-diagonal residual x min(1, sigma_i(t) / tau): unchanged above tau,
     # clean-sample units (the 1/t teacher gain capped at 1/tau) below. None: velocity units everywhere.
     terminal_sigma: Optional[dict] = None
@@ -114,6 +119,10 @@ class FlowMapConfig(FlowMapObjectiveConfig):
             raise ValueError("stream_weight_input must be time or none")
         if self.stream_weighting == "per_stream" and not self.uses_time_weighting:
             raise ValueError("stream_weighting per_stream needs the learned time loss weight")
+        if not self.stream_weight_scale > 0:
+            raise ValueError("stream_weight_scale must be positive")
+        if self.stream_weight_scale != 1 and self.stream_weighting != "per_stream":
+            raise ValueError("stream_weight_scale needs stream_weighting per_stream")
         if self.terminal_sigma is not None:
             taus = {str(k): float(v) for k, v in dict(self.terminal_sigma).items()}
             if not set(taus) <= set(self.streams):
