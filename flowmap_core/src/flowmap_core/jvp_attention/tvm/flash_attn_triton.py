@@ -410,6 +410,7 @@ def _bwd_kernel_one_col_block(
     K,
     V,
     Bias,
+    Mask,
     DO,
     DQ,
     DK,
@@ -421,6 +422,7 @@ def _bwd_kernel_one_col_block(
     stride_kn,
     stride_vn,
     stride_bm,
+    stride_maskm,
     stride_dom,
     stride_dqm,
     stride_dkn,
@@ -431,6 +433,7 @@ def _bwd_kernel_one_col_block(
     ATOMIC_ADD: tl.constexpr,
     BIAS_TYPE: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     BLOCK_HEADDIM: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
@@ -531,6 +534,13 @@ def _bwd_kernel_one_col_block(
             qk = tl.where(offs_n[None, :] < seqlen_k, qk, float("-inf"))
         if IS_CAUSAL:
             qk = tl.where(offs_m_curr[:, None] >= (offs_n[None, :]), qk, float("-inf"))
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m_curr[:, None] * stride_maskm + offs_n[None, :]),
+                mask=(offs_m_curr[:, None] < seqlen_q) & (offs_n[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
         if BIAS_TYPE != "none":
             tl.debug_barrier()  # Race condition otherwise
             if BIAS_TYPE == "vector":
@@ -737,6 +747,7 @@ def _bwd_kernel(
     K,
     V,
     Bias,
+    Mask,
     DO,
     DQ,
     DK,
@@ -756,6 +767,9 @@ def _bwd_kernel(
     stride_bb,
     stride_bh,
     stride_bm,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     stride_dob,
     stride_doh,
     stride_dom,
@@ -777,6 +791,7 @@ def _bwd_kernel(
     CACHE_KEY_SEQLEN_K,
     BIAS_TYPE: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     BLOCK_HEADDIM: tl.constexpr,
     SEQUENCE_PARALLEL: tl.constexpr,
     EVEN_M: tl.constexpr,
@@ -798,6 +813,8 @@ def _bwd_kernel(
     DV += off_b * stride_dvb + off_h * stride_dvh
     if BIAS_TYPE != "none":
         Bias += off_b * stride_bb + off_h * stride_bh
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # pointer to row-wise quantities in value-like data
     D += off_hb * seqlen_q_rounded
     LSE += off_hb * seqlen_q_rounded
@@ -810,6 +827,7 @@ def _bwd_kernel(
                 K,
                 V,
                 Bias,
+                Mask,
                 DO,
                 DQ,
                 DK,
@@ -821,6 +839,7 @@ def _bwd_kernel(
                 stride_kn,
                 stride_vn,
                 stride_bm,
+                stride_maskm,
                 stride_dom,
                 stride_dqm,
                 stride_dkn,
@@ -831,6 +850,7 @@ def _bwd_kernel(
                 ATOMIC_ADD=False,
                 BIAS_TYPE=BIAS_TYPE,
                 IS_CAUSAL=IS_CAUSAL,
+                HAS_MASK=HAS_MASK,
                 BLOCK_HEADDIM=BLOCK_HEADDIM,
                 EVEN_M=EVEN_M,
                 EVEN_N=EVEN_N,
@@ -846,6 +866,7 @@ def _bwd_kernel(
             K,
             V,
             Bias,
+            Mask,
             DO,
             DQ,
             DK,
@@ -857,6 +878,7 @@ def _bwd_kernel(
             stride_kn,
             stride_vn,
             stride_bm,
+            stride_maskm,
             stride_dom,
             stride_dqm,
             stride_dkn,
@@ -867,6 +889,7 @@ def _bwd_kernel(
             ATOMIC_ADD=True,
             BIAS_TYPE=BIAS_TYPE,
             IS_CAUSAL=IS_CAUSAL,
+            HAS_MASK=HAS_MASK,
             BLOCK_HEADDIM=BLOCK_HEADDIM,
             EVEN_M=EVEN_M,
             EVEN_N=EVEN_N,
@@ -966,7 +989,7 @@ def _flash_attn_forward(q, k, v, bias=None, causal=False, softmax_scale=None):
 
 
 def _flash_attn_backward(
-    do, q, k, v, o, lse, dq, dk, dv, bias=None, causal=False, softmax_scale=None
+    do, q, k, v, o, lse, dq, dk, dv, bias=None, causal=False, softmax_scale=None, mask=None
 ):
     # Make sure that the last dimension is contiguous
     if do.stride(-1) != 1:
@@ -1026,6 +1049,16 @@ def _flash_attn_backward(
         (bias.stride(0), bias.stride(1), bias.stride(2)) if has_bias else (0, 0, 0)
     )
 
+    # Optional attention mask, uint8 [batch, nheads, seqlen_q, seqlen_k] (1 = attend; expanded dims may
+    # have stride 0), the one the forward used.
+    if mask is not None:
+        assert mask.dtype == torch.uint8 and mask.is_cuda
+        assert mask.shape == (batch, nheads, seqlen_q, seqlen_k)
+        assert seqlen_k == 1 or mask.stride(-1) == 1
+        mask_strides = tuple(mask.stride()[:3])
+    else:
+        mask_strides = (0, 0, 0)
+
     # BLOCK_M = 128
     # BLOCK_N = 64
     # num_warps = 4
@@ -1038,6 +1071,7 @@ def _flash_attn_backward(
         k,
         v,
         bias,
+        mask,
         do,
         dq_accum,
         dk,
@@ -1055,6 +1089,7 @@ def _flash_attn_backward(
         v.stride(2),
         v.stride(1),
         *bias_strides,
+        *mask_strides,
         do.stride(0),
         do.stride(2),
         do.stride(1),
@@ -1078,6 +1113,7 @@ def _flash_attn_backward(
         # IS_CAUSAL=causal, BLOCK_HEADDIM=d,
         bias_type,
         causal,
+        mask is not None,
         BLOCK_HEADDIM,
         # SEQUENCE_PARALLEL=False,
         # BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N,

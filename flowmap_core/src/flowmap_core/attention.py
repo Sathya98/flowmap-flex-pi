@@ -7,14 +7,17 @@ Ordinary forwards use fused SDPA. Under forward AD the backend is chosen by
   (PyTorch 2.7's math SDPA JVP can fail on backward through its tangent).
 - ``tvm``: fused Triton attention JVP with backward through the tangent
   (``flowmap_core.jvp_attention``); calls it cannot handle (CPU, fp32, head dim > 128,
-  additive masks) fall back to ``explicit``.
+  additive masks) fall back to ``explicit``. A mask is split into mask-free calls per
+  row group; a batch of different masks loops over its samples.
+- ``tvm_masked``: the same kernels reading the boolean mask themselves: one call per
+  attention for any mask (shared, per sample, per head).
 """
 import math
 
 import torch
 import torch.nn.functional as F
 
-JVP_BACKENDS = ("explicit", "tvm")
+JVP_BACKENDS = ("explicit", "tvm", "tvm_masked")
 _jvp_backend = "explicit"
 _explicit_head_chunk = 0   # > 0: explicit JVP attention in head groups, each reentrant-dual checkpointed
 
@@ -48,10 +51,11 @@ def get_explicit_head_chunk():
 def scaled_dot_product_attention(q, k, v, attn_mask=None):
     if torch.autograd.forward_ad._current_level < 0:
         return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
-    if _jvp_backend == "tvm":
+    if _jvp_backend in ("tvm", "tvm_masked"):
         from . import jvp_attention
         if jvp_attention.supported(q, attn_mask, k):
-            return jvp_attention.dual_attention(q, k, v, attn_mask=attn_mask)
+            return jvp_attention.dual_attention(q, k, v, attn_mask=attn_mask,
+                                                in_kernel_mask=_jvp_backend == "tvm_masked")
     if _explicit_head_chunk and q.shape[-3] > _explicit_head_chunk:
         return _explicit_attention_chunked(q, k, v, attn_mask, _explicit_head_chunk)
     return _explicit_attention(q, k, v, attn_mask)
