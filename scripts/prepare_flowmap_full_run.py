@@ -31,7 +31,8 @@ def main():
     for directory in ('src','configs','scripts','experiments','flowmap_core'):
         shutil.copytree(root/directory,code/directory,
                         ignore=shutil.ignore_patterns('__pycache__','*.pyc','*.egg-info'))
-    for directory in ('checkpoints','data','third_party'):
+    # runs: a run that starts from another run's weights names them as ./runs/... (the launcher's cwd is code/).
+    for directory in ('checkpoints','data','third_party','runs'):
         (code/directory).symlink_to(root/directory,target_is_directory=True)
     for file in ('pyproject.toml','README.md'):
         shutil.copy2(root/file,code/file)
