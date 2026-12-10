@@ -120,7 +120,10 @@ def kernel_jvp(q, k, v, tq, tk, tv, mask):
 
 
 def rel(a, b):
-    return float((a.double() - b.double()).norm() / b.double().norm().clamp_min(1e-30))
+    """Relative error; where the reference is exactly zero (one key per row: the query and key gradients vanish),
+    the RMS of the absolute error, which is what the tolerance can be compared with."""
+    difference, norm = (a.double() - b.double()).norm(), b.double().norm()
+    return float(difference / norm) if norm > 0 else float(difference / math.sqrt(b.numel()))
 
 
 def inputs(batch, heads, seq_q, seq_kv, dim, device, seed):
@@ -162,30 +165,52 @@ def load_reference(out, rev):
 
 
 def stage_unmasked(device, out, rev):
+    """Reference and current kernels twice each, alternating, on the same inputs. ``bit_identical`` compares the
+    first run of each. The repeats measure what the kernels reproduce of themselves: where the vendored kernels do
+    not repeat bit for bit, bit identity cannot be the gate, and the shape passes when the two kernel sets differ by
+    no more than twice what the vendored kernels differ from themselves, output by output."""
     reference = load_reference(out, rev)
     current = ja._kernels()
+    names = ("o", "tangent") + tuple("d" + n for n in NAMES)
+
+    def once(kernels, tensors, weights):
+        saved = ja._kernels
+        ja._kernels = lambda: kernels
+        try:
+            leaves = [x.detach().requires_grad_() for x in tensors]
+            o, to = ja.FusedAttentionJVP.apply(*leaves)
+            grads = torch.autograd.grad((o.double() * weights[0]).sum() + (to.double() * weights[1]).sum(), leaves)
+        finally:
+            ja._kernels = saved
+        return (o.detach(), to.detach(), *grads)
+
+    def compare(a, b):
+        table = {}
+        for name, x, y in zip(names, a, b):
+            d = (x.float() - y.float()).abs()
+            if bool((d > 0).any()):
+                table[name] = dict(elements=int((d > 0).sum()), of=d.numel(), max_abs=float(d.max()),
+                                   max_value=float(y.float().abs().max()))
+        return table
+
+    worst = lambda table: max((entry["max_abs"] for entry in table.values()), default=0.0)
     results = {}
     for batch, heads, seq_q, seq_kv, dim in ((1, 24, 1193, 1193, 128), (2, 24, 1193, 129, 128), (2, 4, 129, 257, 64),
-                                             (3, 2, 64, 64, 128), (1, 8, 33, 500, 128)):
+                                             (3, 2, 64, 64, 128), (1, 8, 33, 500, 128), (4, 24, 1193, 1193, 128)):
         tensors, weights = inputs(batch, heads, seq_q, seq_kv, dim, device, seed=seq_q + seq_kv)
-        outs = []
-        for kernels in (reference, current):
-            saved = ja._kernels
-            ja._kernels = lambda kernels=kernels: kernels
-            try:
-                leaves = [x.detach().requires_grad_() for x in tensors]
-                o, to = ja.FusedAttentionJVP.apply(*leaves)
-                grads = torch.autograd.grad((o.double() * weights[0]).sum() + (to.double() * weights[1]).sum(), leaves)
-            finally:
-                ja._kernels = saved
-            outs.append((o.detach(), to.detach(), *grads))
-        same = [bool(torch.equal(a, b)) for a, b in zip(*outs)]
-        worst = max(float((a.float() - b.float()).abs().max()) for a, b in zip(*outs))
+        ref1, cur1, ref2, cur2 = (once(kernels, tensors, weights) for kernels in (reference, current, reference, current))
+        between, ref_repeat, cur_repeat = compare(cur1, ref1), compare(ref2, ref1), compare(cur2, cur1)
+        within = all(entry["max_abs"] <= 2 * ref_repeat.get(name, {}).get("max_abs", 0.0)
+                     for name, entry in between.items())
         key = f"B{batch}_H{heads}_Sq{seq_q}_Skv{seq_kv}_D{dim}"
-        results[key] = dict(bit_identical=all(same), max_abs_difference=worst,
-                            finite=all(bool(torch.isfinite(x).all()) for x in outs[1]))
+        results[key] = dict(bit_identical=not between, max_abs_difference=worst(between),
+                            reference_repeats=not ref_repeat, current_repeats=not cur_repeat,
+                            within_reference_repeat=within, finite=all(bool(torch.isfinite(x).all()) for x in cur1),
+                            current_vs_reference=between, reference_vs_itself=ref_repeat, current_vs_itself=cur_repeat)
         log(f"  unmasked {key}: {json.dumps(results[key])}")
-    results["pass"] = all(r["bit_identical"] and r["finite"] for r in results.values())
+    results["bit_identical"] = all(r["bit_identical"] for r in results.values())
+    results["pass"] = all((r["bit_identical"] or r["within_reference_repeat"]) and r["finite"]
+                          for r in results.values() if isinstance(r, dict))
     return results
 
 
