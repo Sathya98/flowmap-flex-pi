@@ -364,8 +364,11 @@ def expert_check(TASK_ENV, args, now_id, seed, expert_cache):
             bimodal["branch"] = (episode_info.get("bimodal") or {}).get("branch")
     except UnStableError as e:
         TASK_ENV.close_env()
-        error = "UnStableError"
+        ok, error = False, "UnStableError"
     except Exception as e:
+        # A gate branch that raises makes the seed infeasible, even when an earlier branch passed (ok would
+        # otherwise keep that branch's True with no episode info, and the cache write below would crash).
+        ok = False
         print(" -------------")
         print("Error: ", e)
         print("Stack Trace: ", traceback.format_exc())
