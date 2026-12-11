@@ -116,6 +116,24 @@ def arm_displacement(chunk, state):
     return dl, dr
 
 
+ARMS = list(range(0, 6)) + list(range(7, 13))
+
+
+def jerk(chunk):
+    """RMS second difference of the arm joints along the chunk (rad per step^2)."""
+    c = np.asarray(chunk, np.float64)[:, ARMS]
+    return float(np.sqrt(np.mean(np.diff(c, 2, axis=0) ** 2))) if len(c) > 2 else float("nan")
+
+
+def first_pc_share(chunks):
+    """Share of the between-seed variance of the arm chunks in its first principal component: near 1 = the seeds
+    differ along one coherent direction (alternatives), low = independent jitter per step and joint."""
+    d = np.asarray(chunks, np.float64)[:, :, ARMS]
+    d = (d - d.mean(0)).reshape(len(d), -1)
+    sv = np.linalg.svd(d, compute_uv=False) ** 2
+    return float(sv[0] / sv.sum()) if sv.sum() > 0 else float("nan")
+
+
 def laplacian_var(frame):
     import cv2
 
@@ -241,6 +259,7 @@ def run(args):
                                     (chunk[:len(truth0)] - truth0)[:, list(range(0, 6)) + list(range(7, 13))] ** 2))),
                                 "act_mae_grippers": float(np.mean(np.abs(err[:, list(GRIPPERS)]))),
                                 "disp_left": dl, "disp_right": dr,
+                                "jerk": jerk(chunk), "jerk_truth": jerk(np.concatenate([ep.state[k:k + 1], truth])),
                                 "truth_disp": arm_displacement(truth, ep.state[k])})
                 strip.append(head)
             if task not in strips_done and a_idx == 0:
@@ -272,7 +291,9 @@ def run(args):
                                (c.mean(0)[:len(truth)] - truth)[:, arms] ** 2))),
                            "act_rmse_to_truth_per_seed": float(np.sqrt(np.mean(
                                (c[:, :len(truth)] - truth[None])[:, :, arms] ** 2))),
-                           "disp": disp}
+                           "disp": disp, "jerk_mean": float(np.mean([jerk(x) for x in c])),
+                           "jerk_truth": jerk(np.concatenate([ep.state[k:k + 1], truth])),
+                           "first_pc_share": first_pc_share(c)}
                     if lats[0] is not None:
                         L = torch.stack(lats)        # [S, C, T, H, W]
                         rec["video_lat_spread_rel"] = float(L.var(0, unbiased=False).mean().sqrt() / L.pow(2).mean().sqrt())
@@ -326,18 +347,19 @@ def report(args):
              f"{len({(r['task'], r['config'], r['episode'], r['anchor']) for r in recs if r['ckpt'] == ckpts[0]})} anchors per checkpoint", ""]
     # paired frame metrics, head slot, by horizon (j = 0 is the VAE round trip of the observation)
     lines += ["## Predicted video vs the recorded future (head camera slot)", "",
-              "| ckpt | NFE | PSNR j=1..8 | SSIM | LPIPS | sharpness pred/GT | PSNR j=0 (VAE) | full-composite LPIPS | action rmse (rad, arms) |",
-              "|---|---|---|---|---|---|---|---|---|"]
+              "| ckpt | NFE | PSNR j=1..8 | SSIM | LPIPS | sharpness pred/GT | PSNR j=0 (VAE) | full-composite LPIPS | action rmse (rad, arms) | jerk / expert |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     for c in ckpts:
         for n in nfes:
             rs = [r for r in recs if r["ckpt"] == c and r["nfe"] == n]
             v = {m: _mean([x for r in rs for x in r[f"head_{m}"][1:]]) for m in ("psnr", "ssim", "lpips")}
             v.update(sharp=_mean([x for r in rs for x in r["sharp_ratio"][1:]]), psnr0=_mean([r["head_psnr"][0] for r in rs]),
                      full_lpips=_mean([x for r in rs for x in r["full_lpips"][1:]]), act=_mean([r["act_rmse_arms"] for r in rs]),
+                     jerk_ratio=_mean([r["jerk"] / r["jerk_truth"] for r in rs if r.get("jerk_truth")]),
                      by_h={m: [_mean([r[f"head_{m}"][j] for r in rs]) for j in range(9)] for m in ("psnr", "ssim", "lpips")})
             res["video"][f"{c}/nfe{n}"] = v
             lines.append(f"| {c} | {n} | {v['psnr']:.2f} | {v['ssim']:.3f} | {v['lpips']:.3f} | {v['sharp']:.2f} | "
-                         f"{v['psnr0']:.2f} | {v['full_lpips']:.3f} | {v['act']:.4f} |")
+                         f"{v['psnr0']:.2f} | {v['full_lpips']:.3f} | {v['act']:.4f} | {v['jerk_ratio']:.2f} |")
     lines += ["", "LPIPS by horizon j = 1..8:", ""]
     for key, v in res["video"].items():
         lines.append(f"- {key}: " + " ".join(f"{x:.3f}" for x in v["by_h"]["lpips"][1:]))
@@ -370,8 +392,9 @@ def report(args):
     if spreads:
         lines += ["", "## Seed spread (first anchors of every episode)", "",
                   "| ckpt | NFE | action spread arms (rad) | grippers | video latent spread (rel.) | "
-                  "rmse to truth: per seed / of the seed mean | arm-choice flips across seeds (episodes, anchor 0) |",
-                  "|---|---|---|---|---|---|---|"]
+                  "rmse to truth: per seed / of the seed mean | arm-choice flips across seeds (episodes, anchor 0) | "
+                  "first-PC share | jerk / expert |",
+                  "|---|---|---|---|---|---|---|---|---|"]
         for c in ckpts:
             for n in nfes:
                 rs = [r for r in spreads if r["ckpt"] == c and r["nfe"] == n]
@@ -380,10 +403,13 @@ def report(args):
                      "video": _mean([r.get("video_lat_spread_rel") for r in rs]),
                      "per_seed": _mean([r["act_rmse_to_truth_per_seed"] for r in rs]),
                      "seed_mean": _mean([r["act_rmse_to_truth_mean_of_seeds"] for r in rs]),
-                     "flip_frac": _mean([float(x) for x in flips])}
+                     "flip_frac": _mean([float(x) for x in flips]),
+                     "pc1": _mean([r.get("first_pc_share") for r in rs]),
+                     "jerk_ratio": _mean([r["jerk_mean"] / r["jerk_truth"] for r in rs if r.get("jerk_truth")])}
                 res["spread"][f"{c}/nfe{n}"] = v
                 lines.append(f"| {c} | {n} | {v['arms']:.4f} | {v['grip']:.4f} | {v['video']:.4f} | "
-                             f"{v['per_seed']:.4f} / {v['seed_mean']:.4f} | {v['flip_frac']:.2f} |")
+                             f"{v['per_seed']:.4f} / {v['seed_mean']:.4f} | {v['flip_frac']:.2f} | {v['pc1']:.2f} | "
+                             f"{v['jerk_ratio']:.2f} |")
     # arm-choice test
     if choices:
         lines += ["", f"## Arm choice on {args.choice_task}, anchor 0", "",
