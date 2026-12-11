@@ -1,5 +1,6 @@
-"""LSD with one learned weight over both branches (Boffi et al. 2025, eq. 19), starting at 0, and the FM diagonal's
-bell kept at the ends: flow_map.diagonal_in_weight, shared stream_weight_input none, scheduler loss_weight bell."""
+"""LSD with learned weights over both branches (Boffi et al. 2025, eq. 19), one shared or one per stream, starting at
+0, and the FM diagonal's bell kept at the ends: flow_map.diagonal_in_weight, stream_weight_input none, scheduler
+loss_weight bell."""
 import math
 import unittest
 
@@ -28,8 +29,9 @@ class SharedWeightTests(unittest.TestCase):
     def test_validation(self):
         base = dict(enabled=True, streams=ALL, objective='lsd')
         FlowMapConfig(**base, diagonal_law='fm', diagonal_in_weight=True)
+        FlowMapConfig(**base, diagonal_law='fm', stream_weighting='per_stream', diagonal_in_weight=True)
         for bad in (dict(diagonal_law='path', diagonal_in_weight=True),
-                    dict(diagonal_law='fm', stream_weighting='per_stream', diagonal_in_weight=True)):
+                    dict(diagonal_law='fm', learned_time_weighting=False, diagonal_in_weight=True)):
             with self.assertRaises(ValueError):
                 FlowMapConfig(**base, **bad)
 
@@ -56,6 +58,32 @@ class SharedWeightTests(unittest.TestCase):
         _, _, off_grads = run(model, data, 'offdiagonal')
         self.assertIn('flow_map_loss_weight.logvar', off_grads)
 
+    def test_per_stream_weights_cover_both_branches(self):
+        """per_stream + diagonal_in_weight: sum_i exp(-w_i) L_diag,i + w_i with the same w_i as the off-diagonal."""
+        data = batch()
+        per = dict(RECIPE, stream_weighting='per_stream')
+        model = self.model(**per)
+        weights = model.flow_map_loss_weight.weights
+        for name in ALL:
+            self.assertIsInstance(weights[name], ScalarLossWeight)
+            self.assertEqual(float(weights[name].logvar), 0.)
+        at_zero, metrics, grads = run(model, data, 'diagonal', seed=11)
+        raw = sum(metrics['loss_diagonal_' + n] for n in ALL)
+        self.assertAlmostEqual(float(at_zero.mean()), raw, places=5)
+        logvars = dict(video=.3, dino=-.7, pointmap=1.1, action=-.2)
+        with torch.no_grad():
+            for name, value in logvars.items():
+                weights[name].logvar.fill_(value)
+        weighted, metrics, grads = run(model, data, 'diagonal', seed=11)
+        expected = sum(math.exp(-v) * metrics['loss_diagonal_' + n] + v for n, v in logvars.items())
+        self.assertAlmostEqual(float(weighted.mean()), expected, places=5)
+        for name in ALL:
+            self.assertIn(f'flow_map_loss_weight.weights.{name}.logvar', grads)
+            self.assertAlmostEqual(metrics['time_logvar_' + name], logvars[name], places=6)
+        _, _, off_grads = run(model, data, 'offdiagonal')
+        for name in ALL:
+            self.assertIn(f'flow_map_loss_weight.weights.{name}.logvar', off_grads)
+
     def test_bell_ends_reach_the_fm_diagonal(self):
         """The F2 diagonal reads the schedulers' training_weight: loss_weight bell changes it, ends included."""
         data = batch()
@@ -70,8 +98,9 @@ class SharedWeightTests(unittest.TestCase):
                                math.exp(-.5), places=5)
 
     def test_recipe_optimizes_under_flex(self):
+        """configs/flowmap_robotwin_preview_lsd_bimodal_v2_streamw0_bellends on the tiny model."""
         torch.manual_seed(7)
-        model = self.model(**RECIPE, grid_steps=(1, 2), grid_fraction=.9)
+        model = self.model(**dict(RECIPE, stream_weighting='per_stream'), grid_steps=(1, 2), grid_fraction=.9)
         for name in ALL:
             getattr(model, f'train_{name}_scheduler').set_loss_weight('bell')
         fj = model.flex_joint
@@ -91,7 +120,7 @@ class SharedWeightTests(unittest.TestCase):
             optimizer.step()
             self.assertTrue(math.isfinite(float(loss)))
             self.assertIn('time_logvar', metrics)
-        self.assertNotEqual(float(model.flow_map_loss_weight.logvar), 0.)
+        self.assertTrue(all(float(w.logvar) != 0. for w in model.flow_map_loss_weight.weights.values()))
 
 
 if __name__ == '__main__':

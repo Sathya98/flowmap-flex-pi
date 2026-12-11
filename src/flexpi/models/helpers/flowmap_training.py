@@ -184,17 +184,34 @@ def _fm_diagonal_loss(model, inputs, clean, active, action_valid, noise=None):
     total = clean['action'].new_zeros(b, dtype=torch.float32)
     zero = total.new_zeros(())
     metrics = {}
+    terms = {}
     for name in active:
         loss = reduce_stream(model, name, pred[name] - targets[name].float(), inputs, keep_batch=True)
         bell = getattr(model, 'train_' + name + '_scheduler').training_weight(timesteps[name]).to(loss)
         weighted = loss * bell
-        total = total + getattr(model, 'loss_lambda_' + name) * cfg.diagonal_weight * weighted
+        terms[name] = getattr(model, 'loss_lambda_' + name) * cfg.diagonal_weight * weighted
+        total = total + terms[name]
         metrics['loss_flowmap_' + name] = _metric(zero)
         metrics['loss_diagonal_' + name] = _metric(weighted)
     if cfg.has_time_schedule:
         metrics['time_max_jump'] = cfg.strip_width_at(getattr(model, '_flowmap_update', 0))
     metrics['loss_unweighted'] = _metric(total)
     metrics['self_diagonal_fraction'] = 1.
+    if cfg.diagonal_in_weight and cfg.stream_weighting == 'per_stream':
+        # Each stream's learned weight covers its diagonal term too (Boffi et al. 2025, eq. 19, per stream): the
+        # same w_i as that stream's off-diagonal term, read at the stream's own (sigma_i, sigma_i). A stream with no
+        # loss in this example (absent under flex) does not drive its weight, as on the off-diagonal.
+        weighted_total, logvars = total.new_zeros(b), []
+        for name in active:
+            sig = (timesteps[name] / float(getattr(model, 'train_' + name + '_scheduler').num_train_timesteps)).float()
+            logvar = model.flow_map_loss_weight(name, sig, sig)
+            present = terms[name] != 0
+            weighted_total = weighted_total + torch.where(
+                present, cfg.stream_weight_scale * (logvar.neg().exp() * terms[name] + logvar), torch.zeros_like(logvar))
+            metrics['time_logvar_' + name] = _metric(logvar)
+            logvars.append(logvar)
+        metrics['time_logvar'] = _metric(torch.stack(logvars).mean(0))
+        return weighted_total, metrics
     if cfg.diagonal_in_weight:
         # One learned weight over both branches (Boffi et al. 2025, eq. 19). The streams' sigma are independent
         # here; the weight reads the action stream's (sigma, sigma) (a scalar weight reads nothing).
