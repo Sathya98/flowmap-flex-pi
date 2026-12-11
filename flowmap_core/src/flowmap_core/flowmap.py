@@ -63,6 +63,8 @@ class FlowMapObjectiveConfig:
     # Attention under forward AD: "explicit" materialises L×L in FP32; "tvm" uses the
     # fused Triton JVP kernels (flowmap_core.jvp_attention, CC BY-NC-SA 4.0), ~3.8× faster
     # per call and ~8-10 GiB less per LMD/LSD step. Process-wide (student + teacher).
+    # "tvm_masked": the same kernels with the attention mask read inside them, so a batch of
+    # different masks (flex-joint regimes) is one call instead of a loop over samples and row groups.
     jvp_attention: str = "explicit"
     fd_eps: float = 1e-4
 
@@ -104,7 +106,7 @@ class FlowMapObjectiveConfig:
                 self.inference_nodes(k, "cpu")
         if self.dt_method not in ("auto", "ad", "central_fd", "forward_fd"):
             raise ValueError(f"Unknown dt_method: {self.dt_method}")
-        if self.jvp_attention not in ("explicit", "tvm"):
+        if self.jvp_attention not in ("explicit", "tvm", "tvm_masked"):
             raise ValueError(f"Unknown jvp_attention: {self.jvp_attention}")
         for name in ("teacher_steps", "num_inference_steps"):
             value = getattr(self, name)

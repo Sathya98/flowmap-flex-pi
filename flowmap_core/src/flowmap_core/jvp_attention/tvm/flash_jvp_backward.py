@@ -109,10 +109,13 @@ def _bwd_kernel_dtk_and_partial_dk(
     stride_dkn,
     stride_tqm,
     stride_tkn,
+    Mask,
+    stride_maskm,
     seqlen_q,
     seqlen_k,
     headdim,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -233,6 +236,13 @@ def _bwd_kernel_dtk_and_partial_dk(
 
         if not EVEN_N:  # Need to mask out otherwise the softmax is wrong
             qk = tl.where(offs_n[None, :] < seqlen_k, qk, float("-inf"))
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m_curr[:, None] * stride_maskm + offs_n[None, :]),
+                mask=(offs_m_curr[:, None] < seqlen_q) & (offs_n[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
 
         lse_i = tl.load(LSE + offs_m_curr)
         p = tl.exp(qk * softmax_scale - lse_i[:, None])
@@ -347,6 +357,10 @@ def _jvp_bwd_kernel_dtk_and_partial_dk(
     stride_tkb,
     stride_tkh,
     stride_tkn,
+    Mask,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     nheads,
     seqlen_q,
     seqlen_k,
@@ -355,6 +369,7 @@ def _jvp_bwd_kernel_dtk_and_partial_dk(
     CACHE_KEY_SEQLEN_Q,
     CACHE_KEY_SEQLEN_K,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -364,6 +379,8 @@ def _jvp_bwd_kernel_dtk_and_partial_dk(
     off_hb = tl.program_id(1)
     off_b = off_hb // nheads
     off_h = off_hb % nheads
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # offset pointers for batch/head
     Q += off_b * stride_qb + off_h * stride_qh
     K += off_b * stride_kb + off_h * stride_kh
@@ -407,10 +424,13 @@ def _jvp_bwd_kernel_dtk_and_partial_dk(
         # tangents
         stride_tqm,
         stride_tkn,
+        Mask,
+        stride_maskm,
         seqlen_q,
         seqlen_k,
         headdim,
         BLOCK_HEADDIM=BLOCK_HEADDIM,
+        HAS_MASK=HAS_MASK,
         EVEN_M=EVEN_M,
         EVEN_N=EVEN_N,
         EVEN_HEADDIM=EVEN_HEADDIM,
@@ -446,10 +466,13 @@ def _bwd_kernel_one_row_dtq_and_partial_dq(
     stride_tqm,
     stride_tkn,
     stride_tvn,
+    Mask,
+    stride_maskm,
     seqlen_q,
     seqlen_k,
     headdim,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -584,6 +607,13 @@ def _bwd_kernel_one_row_dtq_and_partial_dq(
                 qk,
                 float("-inf"),
             )
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m[:, None] * stride_maskm + offs_n_curr[None, :]),
+                mask=(offs_m[:, None] < seqlen_q) & (offs_n_curr[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
 
         p = tl.exp(qk * softmax_scale - lse_i[:, None])
 
@@ -685,6 +715,10 @@ def _jvp_bwd_kernel_dtq_and_partial_dq(
     stride_tvb,
     stride_tvh,
     stride_tvn,
+    Mask,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     nheads,
     seqlen_q,
     seqlen_k,
@@ -693,6 +727,7 @@ def _jvp_bwd_kernel_dtq_and_partial_dq(
     CACHE_KEY_SEQLEN_Q,
     CACHE_KEY_SEQLEN_K,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -702,6 +737,8 @@ def _jvp_bwd_kernel_dtq_and_partial_dq(
     off_hb = tl.program_id(1)
     off_b = off_hb // nheads
     off_h = off_hb % nheads
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # offset pointers for batch/head
     Q += off_b * stride_qb + off_h * stride_qh
     K += off_b * stride_kb + off_h * stride_kh
@@ -747,10 +784,13 @@ def _jvp_bwd_kernel_dtq_and_partial_dq(
         stride_tqm,
         stride_tkn,
         stride_tvn,
+        Mask,
+        stride_maskm,
         seqlen_q,
         seqlen_k,
         headdim,
         BLOCK_HEADDIM=BLOCK_HEADDIM,
+        HAS_MASK=HAS_MASK,
         EVEN_M=EVEN_M,
         EVEN_N=EVEN_N,
         EVEN_HEADDIM=EVEN_HEADDIM,
@@ -788,10 +828,13 @@ def _bwd_kernel_one_col_dv_and_dtv(
     stride_tqm,
     stride_tkl,
     stride_tvl,
+    Mask,
+    stride_maskm,
     seqlen_q,
     seqlen_k,
     headdim,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -939,6 +982,14 @@ def _bwd_kernel_one_col_dv_and_dtv(
         if not EVEN_N:  # Need to mask out otherwise the softmax is wrong
             qk = tl.where(offs_n[None, :] < seqlen_k, qk, float("-inf"))
             tqk = tl.where(offs_n[None, :] < seqlen_k, tqk, 0.0)
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m_curr[:, None] * stride_maskm + offs_n[None, :]),
+                mask=(offs_m_curr[:, None] < seqlen_q) & (offs_n[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
+            tqk = tl.where(keep != 0, tqk, 0.0)
 
         if not (EVEN_M & EVEN_HEADDIM):
             tl.debug_barrier()
@@ -1060,6 +1111,10 @@ def _jvp_bwd_kernel_dv_and_dtv(
     stride_tvb,
     stride_tvh,
     stride_tvl,
+    Mask,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     nheads,
     seqlen_q,
     seqlen_k,
@@ -1068,6 +1123,7 @@ def _jvp_bwd_kernel_dv_and_dtv(
     CACHE_KEY_SEQLEN_Q,
     CACHE_KEY_SEQLEN_K,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -1077,6 +1133,8 @@ def _jvp_bwd_kernel_dv_and_dtv(
     off_hb = tl.program_id(1)
     off_b = off_hb // nheads
     off_h = off_hb % nheads
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # offset pointers for batch/head
     Q += off_b * stride_qb + off_h * stride_qh
     K += off_b * stride_kb + off_h * stride_kh
@@ -1126,10 +1184,13 @@ def _jvp_bwd_kernel_dv_and_dtv(
         stride_tqm,
         stride_tkl,
         stride_tvl,
+        Mask,
+        stride_maskm,
         seqlen_q,
         seqlen_k,
         headdim,
         BLOCK_HEADDIM=BLOCK_HEADDIM,
+        HAS_MASK=HAS_MASK,
         EVEN_M=EVEN_M,
         EVEN_N=EVEN_N,
         EVEN_HEADDIM=EVEN_HEADDIM,
@@ -1167,10 +1228,13 @@ def _bwd_kernel_one_col_partial_dk(
     stride_tqm,
     stride_tkl,
     stride_tvl,
+    Mask,
+    stride_maskm,
     seqlen_q,
     seqlen_k,
     headdim,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -1335,6 +1399,14 @@ def _bwd_kernel_one_col_partial_dk(
         if not EVEN_N:  # Need to mask out otherwise the softmax is wrong
             qk = tl.where(offs_n[None, :] < seqlen_k, qk, float("-inf"))
             tqk = tl.where(offs_n[None, :] < seqlen_k, tqk, 0.0)
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m_curr[:, None] * stride_maskm + offs_n[None, :]),
+                mask=(offs_m_curr[:, None] < seqlen_q) & (offs_n[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
+            tqk = tl.where(keep != 0, tqk, 0.0)
 
         if not (EVEN_M & EVEN_HEADDIM):
             tl.debug_barrier()
@@ -1501,6 +1573,10 @@ def _jvp_bwd_kernel_partial_dk(
     stride_tvb,
     stride_tvh,
     stride_tvl,
+    Mask,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     nheads,
     seqlen_q,
     seqlen_k,
@@ -1509,6 +1585,7 @@ def _jvp_bwd_kernel_partial_dk(
     CACHE_KEY_SEQLEN_Q,
     CACHE_KEY_SEQLEN_K,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -1518,6 +1595,8 @@ def _jvp_bwd_kernel_partial_dk(
     off_hb = tl.program_id(1)
     off_b = off_hb // nheads
     off_h = off_hb % nheads
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # offset pointers for batch/head
     Q += off_b * stride_qb + off_h * stride_qh
     K += off_b * stride_kb + off_h * stride_kh
@@ -1567,10 +1646,13 @@ def _jvp_bwd_kernel_partial_dk(
         stride_tqm,
         stride_tkl,
         stride_tvl,
+        Mask,
+        stride_maskm,
         seqlen_q,
         seqlen_k,
         headdim,
         BLOCK_HEADDIM=BLOCK_HEADDIM,
+        HAS_MASK=HAS_MASK,
         EVEN_M=EVEN_M,
         EVEN_N=EVEN_N,
         EVEN_HEADDIM=EVEN_HEADDIM,
@@ -1608,10 +1690,13 @@ def _bwd_kernel_one_row_partial_dq(
     stride_tqm,
     stride_tkl,
     stride_tvl,
+    Mask,
+    stride_maskm,
     seqlen_q,
     seqlen_k,
     headdim,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -1787,6 +1872,14 @@ def _bwd_kernel_one_row_partial_dq(
                 tqk,
                 0.0,
             )
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m[:, None] * stride_maskm + offs_n_curr[None, :]),
+                mask=(offs_m[:, None] < seqlen_q) & (offs_n_curr[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
+            tqk = tl.where(keep != 0, tqk, 0.0)
 
         p = tl.exp(qk * softmax_scale - lse_i[:, None])
 
@@ -1931,6 +2024,10 @@ def _jvp_bwd_kernel_row_partial_dq(
     stride_tvb,
     stride_tvh,
     stride_tvl,
+    Mask,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     nheads,
     seqlen_q,
     seqlen_k,
@@ -1939,6 +2036,7 @@ def _jvp_bwd_kernel_row_partial_dq(
     CACHE_KEY_SEQLEN_Q,
     CACHE_KEY_SEQLEN_K,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -1948,6 +2046,8 @@ def _jvp_bwd_kernel_row_partial_dq(
     off_hb = tl.program_id(1)
     off_b = off_hb // nheads
     off_h = off_hb % nheads
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # offset pointers for batch/head
     Q += off_b * stride_qb + off_h * stride_qh
     K += off_b * stride_kb + off_h * stride_kh
@@ -1997,10 +2097,13 @@ def _jvp_bwd_kernel_row_partial_dq(
         stride_tqm,
         stride_tkl,
         stride_tvl,
+        Mask,
+        stride_maskm,
         seqlen_q,
         seqlen_k,
         headdim,
         BLOCK_HEADDIM=BLOCK_HEADDIM,
+        HAS_MASK=HAS_MASK,
         EVEN_M=EVEN_M,
         EVEN_N=EVEN_N,
         EVEN_HEADDIM=EVEN_HEADDIM,
@@ -2071,6 +2174,10 @@ def _jvp_bwd_preprocess_sum_4_sum_7(
     stride_tvb,
     stride_tvh,
     stride_tvl,
+    Mask,
+    stride_maskb,
+    stride_maskh,
+    stride_maskm,
     nheads,
     seqlen_q,
     seqlen_k,
@@ -2079,6 +2186,7 @@ def _jvp_bwd_preprocess_sum_4_sum_7(
     CACHE_KEY_SEQLEN_Q,
     CACHE_KEY_SEQLEN_K,
     BLOCK_HEADDIM: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     EVEN_M: tl.constexpr,
     EVEN_N: tl.constexpr,
     EVEN_HEADDIM: tl.constexpr,
@@ -2089,6 +2197,8 @@ def _jvp_bwd_preprocess_sum_4_sum_7(
     off_hb = tl.program_id(1)
     off_b = off_hb // nheads
     off_h = off_hb % nheads
+    if HAS_MASK:
+        Mask += off_b * stride_maskb + off_h * stride_maskh
     # offset pointers for batch/head
     Q += off_b * stride_qb + off_h * stride_qh
     K += off_b * stride_kb + off_h * stride_kh
@@ -2217,6 +2327,13 @@ def _jvp_bwd_preprocess_sum_4_sum_7(
 
         if not EVEN_N:  # Need to mask out otherwise the softmax is wrong
             qk = tl.where((start_n + offs_n)[None, :] < seqlen_k, qk, float("-inf"))
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past seqlen_q stay open
+            keep = tl.load(
+                Mask + (offs_m[:, None] * stride_maskm + (start_n + offs_n)[None, :]),
+                mask=(offs_m[:, None] < seqlen_q) & ((start_n + offs_n)[None, :] < seqlen_k),
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
 
         p = tl.exp(qk * softmax_scale - lse_i[:, None])
         p = tl.where(offs_m[:, None] < seqlen_q, p, 0.0).to(acc_dtype)
@@ -2309,6 +2426,7 @@ def _flash_attn_backward(
     dtk: torch.Tensor,
     dtv: torch.Tensor,
     softmax_scale=None,
+    mask=None,
 ):
     # Make sure that the last dimension is contiguous
     if dto.stride(-1) != 1:
@@ -2351,6 +2469,16 @@ def _flash_attn_backward(
         )
 
     BLOCK_HEADDIM = max(triton.next_power_of_2(d), 16)
+
+    # Optional attention mask, uint8 [batch, nheads, seqlen_q, seqlen_k] (1 = attend; expanded dims may
+    # have stride 0), the one the forward used.
+    if mask is not None:
+        assert mask.dtype == torch.uint8 and mask.is_cuda
+        assert mask.shape == (batch, nheads, seqlen_q, seqlen_k)
+        assert seqlen_k == 1 or mask.stride(-1) == 1
+        mask_strides = tuple(mask.stride()[:3])
+    else:
+        mask_strides = (0, 0, 0)
 
     sum_4 = torch.empty_like(lse)
     sum_7 = torch.empty_like(lse)
@@ -2401,6 +2529,8 @@ def _flash_attn_backward(
         tv.stride(0),
         tv.stride(2),
         tv.stride(1),
+        mask,
+        *mask_strides,
         nheads,
         seqlen_q,
         seqlen_k,
@@ -2410,6 +2540,7 @@ def _flash_attn_backward(
         seqlen_k // 32,  # key for triton cache (limit number of compilations)
         # Can't use kwargs here because triton autotune expects key to be args, not kwargs
         BLOCK_HEADDIM,
+        mask is not None,
     )
 
     """
@@ -2469,6 +2600,8 @@ def _flash_attn_backward(
         tk.stride(0),
         tk.stride(2),
         tk.stride(1),
+        mask,
+        *mask_strides,
         nheads,
         seqlen_q,
         seqlen_k,
@@ -2478,6 +2611,7 @@ def _flash_attn_backward(
         seqlen_k // 32,  # key for triton cache (limit number of compilations)
         # Can't use kwargs here because triton autotune expects key to be args, not kwargs
         BLOCK_HEADDIM,
+        mask is not None,
     )
 
     grid = lambda META: (
@@ -2525,6 +2659,8 @@ def _flash_attn_backward(
         tv.stride(0),
         tv.stride(2),
         tv.stride(1),
+        mask,
+        *mask_strides,
         nheads,
         seqlen_q,
         seqlen_k,
@@ -2534,6 +2670,7 @@ def _flash_attn_backward(
         seqlen_k // 32,  # key for triton cache (limit number of compilations)
         # Can't use kwargs here because triton autotune expects key to be args, not kwargs
         BLOCK_HEADDIM,
+        mask is not None,
     )
 
     grid = lambda META: (
@@ -2586,6 +2723,8 @@ def _flash_attn_backward(
         tv.stride(0),
         tv.stride(2),
         tv.stride(1),
+        mask,
+        *mask_strides,
         nheads,
         seqlen_q,
         seqlen_k,
@@ -2595,6 +2734,7 @@ def _flash_attn_backward(
         seqlen_k // 32,  # key for triton cache (limit number of compilations)
         # Can't use kwargs here because triton autotune expects key to be args, not kwargs
         BLOCK_HEADDIM,
+        mask is not None,
     )
 
     grid = lambda META: (
@@ -2644,6 +2784,8 @@ def _flash_attn_backward(
         tv.stride(0),
         tv.stride(2),
         tv.stride(1),
+        mask,
+        *mask_strides,
         nheads,
         seqlen_q,
         seqlen_k,
@@ -2653,6 +2795,7 @@ def _flash_attn_backward(
         seqlen_k // 32,  # key for triton cache (limit number of compilations)
         # Can't use kwargs here because triton autotune expects key to be args, not kwargs
         BLOCK_HEADDIM,
+        mask is not None,
     )
 
     grid = lambda META: (
@@ -2702,6 +2845,8 @@ def _flash_attn_backward(
         tv.stride(0),
         tv.stride(2),
         tv.stride(1),
+        mask,
+        *mask_strides,
         nheads,
         seqlen_q,
         seqlen_k,
@@ -2711,4 +2856,5 @@ def _flash_attn_backward(
         seqlen_k // 32,  # key for triton cache (limit number of compilations)
         # Can't use kwargs here because triton autotune expects key to be args, not kwargs
         BLOCK_HEADDIM,
+        mask is not None,
     )

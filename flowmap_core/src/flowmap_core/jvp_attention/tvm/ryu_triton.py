@@ -99,6 +99,7 @@ def _flash_attention_jvp_multihead_kernel(
     M,
     MU,
     LI,
+    Mask,
     # Tensor strides
     stride_qb,
     stride_qh,
@@ -132,6 +133,9 @@ def _flash_attention_jvp_multihead_kernel(
     stride_tyh,
     stride_tyl,
     stride_tyd,
+    stride_maskb,
+    stride_maskh,
+    stride_maskl,
     # Problem dimensions
     B: tl.constexpr,
     H: tl.constexpr,
@@ -142,6 +146,7 @@ def _flash_attention_jvp_multihead_kernel(
     D_head_pow2: tl.constexpr,
     # Scale factor
     scale: tl.constexpr,
+    HAS_MASK: tl.constexpr,
     # Block sizes
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
@@ -172,6 +177,8 @@ def _flash_attention_jvp_multihead_kernel(
     tv_base = T_V + pid_b * stride_tvb + pid_h * stride_tvh
     y_base = Y + pid_b * stride_yb + pid_h * stride_yh
     ty_base = T_Y + pid_b * stride_tyb + pid_h * stride_tyh
+    if HAS_MASK:
+        mask_base = Mask + pid_b * stride_maskb + pid_h * stride_maskh
 
     # Load query block
     q_ptrs = q_base + offs_m[:, None] * stride_ql + offs_d[None, :] * stride_qd
@@ -223,15 +230,29 @@ def _flash_attention_jvp_multihead_kernel(
         # Mask invalid positions first
         qk = tl.where(mask_n[None, :], qk, float("-inf"))
         tqk = tl.where(mask_n[None, :], tqk, 0.0)
+        if HAS_MASK:  # in-kernel attention mask (True/1 = attend); rows past L stay open
+            keep = tl.load(
+                mask_base + offs_m[:, None] * stride_maskl + offs_n_curr[None, :],
+                mask=mask_m[:, None] & mask_n[None, :],
+                other=1,
+            )
+            qk = tl.where(keep != 0, qk, float("-inf"))
+            tqk = tl.where(keep != 0, tqk, 0.0)
 
         # Online softmax computation following Flash Attention
         # m_ij = tl.maximum(m_i + tl.log(l_i), tl.max(qk, 1) * scale) # TODO @Mathias: this is how tridao does it. check what is more accurate
         m_ij = tl.maximum(m_i, tl.max(qk * scale, 1))  # this is how ryu does it.
-        qk = qk * scale - m_ij[:, None]  # Scale and subtract max
+        if HAS_MASK:
+            # A row whose keys so far are all masked has m_ij = -inf: subtract 0 there, so that
+            # p = exp(-inf) = 0 and alpha = exp(-inf) = 0 instead of exp(-inf + inf) = NaN.
+            m_sub = tl.where(m_ij > -3.0e38, m_ij, 0.0)
+        else:
+            m_sub = m_ij
+        qk = qk * scale - m_sub[:, None]  # Scale and subtract max
         p = tl.math.exp(qk)  #                                              # mathias: r
 
         # Correction factor
-        alpha = tl.math.exp(m_i - m_ij)
+        alpha = tl.math.exp(m_i - m_sub)
         l_ij = tl.sum(p, 1)  # mathias: k
 
         # Update normalization
@@ -306,6 +327,7 @@ def flash_attention_jvp_multihead_triton_kernel_wrapper(
     MU: torch.Tensor | None = None,
     LI: torch.Tensor | None = None,
     return_M: bool = False,
+    mask: torch.Tensor | None = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Python wrapper for the Multi-head Flash Attention JVP Triton kernel.
@@ -358,6 +380,15 @@ def flash_attention_jvp_multihead_triton_kernel_wrapper(
         LI = torch.empty((B, H, L_div_up), device=Q.device, dtype=torch.float32)
 
     D_head_pow2 = 2 ** math.ceil(math.log2(D_head))
+    # Optional attention mask, uint8 [B, H, L, L_kv] (1 = attend; expanded dims may have stride 0). Every
+    # row must keep at least one key: a row without keys would divide by l_i = 0.
+    if mask is not None:
+        assert mask.dtype == torch.uint8 and mask.is_cuda, "mask must be a CUDA uint8 tensor"
+        assert mask.shape == (B, H, L, L_kv), f"mask shape mismatch: {mask.shape}"
+        assert L_kv == 1 or mask.stride(-1) == 1, "mask rows must be contiguous"
+        mask_strides = tuple(mask.stride()[:3])
+    else:
+        mask_strides = (0, 0, 0)
     # Use block-based grid like Flash Attention
     # Choose BLOCK_M based on autotuning, but ensure we cover all queries
     # BLOCK_M = 64  # Will be determined by autotuning
@@ -375,6 +406,7 @@ def flash_attention_jvp_multihead_triton_kernel_wrapper(
         M,
         MU,
         LI,
+        mask,
         stride_qb,
         stride_qh,
         stride_ql,
@@ -407,6 +439,7 @@ def flash_attention_jvp_multihead_triton_kernel_wrapper(
         stride_tyh,
         stride_tyl,
         stride_tyd,
+        *mask_strides,
         B,
         H,
         L,
@@ -415,6 +448,7 @@ def flash_attention_jvp_multihead_triton_kernel_wrapper(
         D_head,
         D_head_pow2,
         scale,
+        mask is not None,
     )
     if return_M:
         return y, t_y, M, MU, LI
