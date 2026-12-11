@@ -130,7 +130,8 @@ def _write_seeds(save_path, seeds):
 
 
 def run(TASK_ENV, args):
-    branches = list(TASK_ENV.BRANCHES)
+    # stock tasks have no BRANCHES: no gate, one coin-free expert run per seed (script/collect_data.py's phase 1)
+    branches = list(getattr(TASK_ENV, "BRANCHES", ()))
     gate = list(getattr(TASK_ENV, "GATE_BRANCHES", None) or branches)
     if os.environ.get("BIMODAL_GATE", "all") == "none":
         gate = []
