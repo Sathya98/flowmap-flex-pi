@@ -1,0 +1,40 @@
+# Held-out bimodal scenes for open-loop video/action evals (runs/diagnostics/bimodal_heldout_video_20261211).
+# Seeds from 4300000 = 100000 * (1 + 42): the sim eval harness's scenes for seed 42 (demo_randomized equals this file
+# but for episode_num and seed_start), so the episodes kept by the both-branch gate are expected to be the eval's
+# first scenes. Never train on these. Save path <save_path>/<task>/bimodal_heldout_randomized.
+render_freq: 0
+episode_num: 10
+use_seed: false
+save_freq: 15
+embodiment: [aloha-agilex]
+language_num: 100
+domain_randomization:
+  random_background: true
+  cluttered_table: true
+  clean_background_rate: 0.02
+  random_head_camera_dis: 0
+  random_table_height: 0.03
+  random_light: true
+  crazy_random_light_rate: 0.02
+camera:
+  head_camera_type: D435
+  wrist_camera_type: D435
+  collect_head_camera: true
+  collect_wrist_camera: true
+data_type:
+  rgb: true
+  third_view: false
+  depth: true
+  pointcloud: false
+  observer: false
+  endpose: true
+  qpos: true
+  mesh_segmentation: false
+  actor_segmentation: false
+pcd_down_sample_num: 1024
+pcd_crop: true
+save_path: ./data
+clear_cache_freq: 5
+collect_data: true
+eval_video_log: true
+seed_start: 4300000
