@@ -46,6 +46,9 @@ nfes="${4:-1 2 3 4}"; tasks="${5:?comma-separated task list}"
 episodes="${6:-10}"; phases="${7:-clean}"; per_gpu="${MAX_TASKS_PER_GPU:-2}"
 server="${POLICY_SERVER:-0}"; envs_per_gpu="${ENVS_PER_GPU:-4}"; envs_cold="${ENVS_PER_GPU_COLD:-$envs_per_gpu}"
 num_gpus="${NUM_GPUS:-4}"   # GPUs the manager uses (the job's allocation must hold them)
+# INFER_JOINT=false: the action-only regime (the action reads no denoised future video/DINO/pointmap; the
+# observed streams stay present), as the release card's action-only row. Default: full joint generation.
+joint="${INFER_JOINT:-true}"; [[ $joint == true || $joint == false ]] || { echo "INFER_JOINT must be true or false" >&2; exit 2; }
 if [[ -f "${1:?NAME or SPECFILE}" ]]; then specs=$(grep -v '^\s*#' "$1" | grep .); else specs="$1|${2:?CKPT}|${3:?DATASET_STATS}"; fi
 while IFS='|' read -r name ckpt stats server_cmd; do
   [[ -f "$ckpt" && -f "$stats" ]] || { echo "Missing $ckpt or $stats" >&2; exit 2; }
@@ -55,7 +58,7 @@ cd "${SLURM_SUBMIT_DIR:-$PWD}"
 [[ -d scripts/slurm ]] || { echo 'Submit from the flowmap-flex-pi root' >&2; exit 2; }
 source ../env_flexpi_robotwin.sh
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4
-echo "[fm-rt-eval] $(wc -l <<< "$specs") checkpoint(s)  nfes=[$nfes]  tasks=[$tasks]  episodes=$episodes  phases=[$phases]  per_gpu=$per_gpu  policy_server=$server envs_per_gpu=$envs_per_gpu (first NFE: $envs_cold)  rev=$(git rev-parse --short HEAD)"
+echo "[fm-rt-eval] $(wc -l <<< "$specs") checkpoint(s)  nfes=[$nfes]  tasks=[$tasks]  episodes=$episodes  phases=[$phases]  per_gpu=$per_gpu  policy_server=$server envs_per_gpu=$envs_per_gpu (first NFE: $envs_cold)  infer_joint=$joint  rev=$(git rev-parse --short HEAD)"
 nvidia-smi --query-gpu=name,memory.total --format=csv
 # Watchdog: a simulator worker whose log has not changed for STALL_MIN minutes is stuck
 # (seen: RoboTwin's expert check looping forever on one seed at 100% CPU; a render that never
@@ -149,7 +152,7 @@ for nfe in $nfes; do
       EVALUATION.offload_text_encoder=true EVALUATION.attn_backend=sdpa \
       EVALUATION.torch_compile=false EVALUATION.compile_encoders=false \
       +EVALUATION.use_per_cam=true \
-      +EVALUATION.infer_joint_video=true +EVALUATION.infer_joint_dino=true +EVALUATION.infer_joint_pointmap=true \
+      +EVALUATION.infer_joint_video=$joint +EVALUATION.infer_joint_dino=$joint +EVALUATION.infer_joint_pointmap=$joint \
       +EVALUATION.infer_present_video=true +EVALUATION.infer_present_dino=true +EVALUATION.infer_present_pointmap=true \
       MULTIRUN.num_gpus="$num_gpus" MULTIRUN.max_tasks_per_gpu="$per_gpu" \
       MULTIRUN.policy_server="$([[ $server = 1 ]] && echo true || echo false)" MULTIRUN.envs_per_gpu="$envs_try" \
