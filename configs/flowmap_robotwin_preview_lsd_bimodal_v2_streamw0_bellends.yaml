@@ -1,7 +1,8 @@
 # LSD on the bimodal v2 mix, third attempt (user, 2026-12-11): the December recipe
 # (flowmap_robotwin_preview_lsd_bimodal_v2_streams: init = the bimodal FM baseline's step 6000, F1 per-stream FM
 # shifts on a shared clock, F2 FlexPi's FM loss on the diagonal, flex-joint on, 75/25 split, 90 % grid pairs (1, 2),
-# Δ scale 10, lr 5e-5 with 5 % warmup, 2 epochs = 8,046 updates, microbatch 3 x 16, TVM) with three changes:
+# Δ scale 10, lr 5e-5 with 5 % warmup, 2 epochs = 8,046 updates, microbatch 3 x 16, TVM) with three changes (and
+# the masked TVM kernels, jvp_attention tvm_auto, below):
 #   1. Each stream's learned weight covers BOTH of that stream's terms, as Boffi et al. 2025 weight both branches with
 #      one w (eq. 19), per stream (user: "keep per-stream weights, each covering both terms"): the FM diagonal moves
 #      inside the per-stream weights (diagonal_in_weight), so each stream's diagonal and off-diagonal are normalized
@@ -33,3 +34,6 @@ model:
     stream_weighting: per_stream
     stream_weight_input: none
     diagonal_in_weight: true
+    # The in-kernel-mask TVM kernels under flex-joint (user, 2026-12-11): tvm_auto resolves to tvm_masked here
+    # (flex_joint on); the December runs used tvm (row groups). Same math to 0.1 % (notes/tvm-kernel-mask.md).
+    jvp_attention: tvm_auto

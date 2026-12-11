@@ -2921,8 +2921,14 @@ class FlexPi(FlexPiBackbone):
             model.joint_pointmap = "pointmap" in model.flow_map.streams
             install_adaptation(model)
             from .helpers.attention import set_jvp_attention_backend
-            set_jvp_attention_backend(model.flow_map.jvp_attention)
-            logger.info("Forward-AD attention backend: %s", model.flow_map.jvp_attention)
+            from flowmap_core.attention import resolve_jvp_attention_backend
+            # flex-joint draws present/joint regimes per sample, so the attention masks vary across the batch
+            backend = resolve_jvp_attention_backend(model.flow_map.jvp_attention,
+                                                    masks_vary_per_sample=bool(model.flex_joint.enabled))
+            set_jvp_attention_backend(backend)
+            logger.info("Forward-AD attention backend: %s%s", backend,
+                        f" (jvp_attention {model.flow_map.jvp_attention}, flex_joint.enabled="
+                        f"{bool(model.flex_joint.enabled)})" if backend != model.flow_map.jvp_attention else "")
         return model
 
     # ------------------------------------------------------------------

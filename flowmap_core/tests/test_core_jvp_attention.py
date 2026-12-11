@@ -333,3 +333,15 @@ def test_config_validates_backend():
         FlowMapConfig(jvp_attention="flash")
     with pytest.raises(ValueError):
         attn.set_jvp_attention_backend("flash")
+
+
+def test_tvm_auto_resolves_by_mask_variation():
+    """jvp_attention tvm_auto is a config value: tvm_masked when masks vary per sample (flex-joint), tvm otherwise."""
+    from flowmap_core.attention import JVP_BACKENDS, resolve_jvp_attention_backend
+    from flowmap_core.flowmap import FlowMapObjectiveConfig
+    assert resolve_jvp_attention_backend("tvm_auto", True) == "tvm_masked"
+    assert resolve_jvp_attention_backend("tvm_auto", False) == "tvm"
+    for name in JVP_BACKENDS:
+        assert resolve_jvp_attention_backend(name, True) == name
+    assert "tvm_auto" not in JVP_BACKENDS   # never set as a backend itself
+    FlowMapObjectiveConfig(jvp_attention="tvm_auto")

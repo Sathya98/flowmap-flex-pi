@@ -65,6 +65,8 @@ class FlowMapObjectiveConfig:
     # per call and ~8-10 GiB less per LMD/LSD step. Process-wide (student + teacher).
     # "tvm_masked": the same kernels with the attention mask read inside them, so a batch of
     # different masks (flex-joint regimes) is one call instead of a loop over samples and row groups.
+    # "tvm_auto": the model picks: tvm_masked when its attention masks vary per sample (FlexPi:
+    # flex-joint on), tvm (row groups) when they do not (full joint), where the row-group path is faster.
     jvp_attention: str = "explicit"
     fd_eps: float = 1e-4
 
@@ -106,7 +108,7 @@ class FlowMapObjectiveConfig:
                 self.inference_nodes(k, "cpu")
         if self.dt_method not in ("auto", "ad", "central_fd", "forward_fd"):
             raise ValueError(f"Unknown dt_method: {self.dt_method}")
-        if self.jvp_attention not in ("explicit", "tvm", "tvm_masked"):
+        if self.jvp_attention not in ("explicit", "tvm", "tvm_masked", "tvm_auto"):
             raise ValueError(f"Unknown jvp_attention: {self.jvp_attention}")
         for name in ("teacher_steps", "num_inference_steps"):
             value = getattr(self, name)

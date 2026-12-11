@@ -11,6 +11,8 @@ Ordinary forwards use fused SDPA. Under forward AD the backend is chosen by
   row group; a batch of different masks loops over its samples.
 - ``tvm_masked``: the same kernels reading the boolean mask themselves: one call per
   attention for any mask (shared, per sample, per head).
+- ``tvm_auto`` is a config value, not a backend: the model resolves it to ``tvm_masked`` or ``tvm``
+  (``resolve_jvp_attention_backend``) before calling ``set_jvp_attention_backend``.
 """
 import math
 
@@ -20,6 +22,15 @@ import torch.nn.functional as F
 JVP_BACKENDS = ("explicit", "tvm", "tvm_masked")
 _jvp_backend = "explicit"
 _explicit_head_chunk = 0   # > 0: explicit JVP attention in head groups, each reentrant-dual checkpointed
+
+
+def resolve_jvp_attention_backend(name, masks_vary_per_sample):
+    """``tvm_auto`` -> ``tvm_masked`` when the attention masks vary per sample (one kernel call instead of a
+    loop over samples and row groups: 1.45-1.5x per call under FlexPi's flex-joint regimes), else ``tvm`` (one shared
+    mask: a few mask-free calls, faster than reading the mask in-kernel). Other names pass through."""
+    if name == "tvm_auto":
+        return "tvm_masked" if masks_vary_per_sample else "tvm"
+    return name
 
 
 def set_jvp_attention_backend(name):
