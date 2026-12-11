@@ -15,6 +15,8 @@ class WanContinuousFlowMatchScheduler:
         self.shift = float(shift)
         self.eps = float(eps)
         self._y_min, self._weight_norm_const = self._precompute_training_weight_stats()
+        self.loss_weight = "bell_shifted"
+        self._bell_mean = self._precompute_bell_mean()
         # Inference ODE solver. "euler" (default) = the original single-step
         # update, byte-identical to before. "dpmpp_2m" = DPM-Solver++(2M), a
         # 2nd-order linear-multistep predictor whose only job is to hold quality
@@ -54,6 +56,26 @@ class WanContinuousFlowMatchScheduler:
         norm_const = float(y_shifted_grid.mean().item())
         return y_min, norm_const
 
+    def _precompute_bell_mean(self) -> float:
+        steps = self.num_train_timesteps
+        u_grid = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float64)[:-1]
+        t_grid = self._phi(u_grid, self.shift) * float(steps)
+        return float(torch.exp(-2.0 * ((t_grid - (steps / 2.0)) / steps) ** 2).mean().item())
+
+    LOSS_WEIGHTS = ("bell_shifted", "bell")
+
+    def set_loss_weight(self, mode: str) -> None:
+        """How ``training_weight`` weights the loss over noise level t (both normalized to mean 1 under this
+        scheduler's sampling of t):
+
+        - ``bell_shifted`` (default, Wan's/FlexPi's): exp(-2 (t/T - 1/2)^2) minus its minimum, which is exactly 0 at
+          sigma = 1 and sigma = 0. The only level a one-step sampler queries (sigma = 1) is never trained.
+        - ``bell``: the same bell without the shift; both ends keep exp(-1/2) = 61 % of the peak weight.
+        """
+        if mode not in self.LOSS_WEIGHTS:
+            raise ValueError(f"`loss_weight` must be one of {self.LOSS_WEIGHTS}, got {mode!r}")
+        self.loss_weight = mode
+
     def sample_training_t(self, batch_size: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
         if batch_size <= 0:
             raise ValueError(f"`batch_size` must be positive, got {batch_size}")
@@ -66,8 +88,11 @@ class WanContinuousFlowMatchScheduler:
         t = timestep.to(dtype=torch.float32)
         steps = float(self.num_train_timesteps)
         y = torch.exp(-2.0 * ((t - (steps / 2.0)) / steps) ** 2)
-        y_shifted = y - self._y_min
-        weight = y_shifted / (self._weight_norm_const + self.eps)
+        if self.loss_weight == "bell":
+            weight = y / self._bell_mean
+        else:
+            y_shifted = y - self._y_min
+            weight = y_shifted / (self._weight_norm_const + self.eps)
         if weight.numel() == 1:
             return weight.reshape(())
         return weight

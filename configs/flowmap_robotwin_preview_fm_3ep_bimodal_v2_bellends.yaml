@@ -1,0 +1,27 @@
+# FM 3 epochs on the bimodal v2 mix with the loss weight over noise level KEPT AT THE ENDS (user, 2026-12-11: "run a
+# finetune with fixed weighting for the loss, such that both points at full noise and points close to 0 noise get
+# good loss weighting ... for the full 3 epochs on one node"; choices: bimodal v2 data, the bell without its shift,
+# all four streams). Identical to flowmap_robotwin_preview_fm_3ep_bimodal_v2 (the bimodal FM baseline,
+# runs/flowmap_preview/robotwin_preview_fm3ep_flex_bimodalv2_mb4_s42_20261208) except the weighting, so it is a
+# causal test of the zero weight at sigma = 1 (faster-wams notes/fm-one-step-nfe1.md §2, test T8):
+#   baseline: w = exp(-2 (t/T - 1/2)^2) - exp(-1/2), normalized; exactly 0 at sigma = 1 and 0
+#   this run: w = exp(-2 (t/T - 1/2)^2), normalized; both ends at 61 % of the peak
+# Both are normalized to mean 1 under each stream's sampling of t (action shift 1, video/DINO/pointmap shift 6).
+defaults:
+  - flowmap_robotwin_preview_fm_3ep_bimodal_v2
+  - _self_
+model:
+  video_scheduler:
+    loss_weight: bell
+  action_scheduler:
+    loss_weight: bell
+  dino_scheduler:
+    loss_weight: bell
+  pointmap_scheduler:
+    loss_weight: bell
+wandb:
+  name: robotwin-preview-fm-3ep-flex-bimodalv2-bellends-s42
+  group: robotwin-preview-fm
+# Run control only: one hold segment for all 12,069 updates (~7.9 s each, ~27 h); the baseline's 72,000 s was sized
+# for 24 h sbatch segments.
+max_runtime_seconds: 118800

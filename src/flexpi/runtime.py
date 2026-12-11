@@ -223,7 +223,7 @@ def create_flexpi(
         video_dit_config["time_delta_scale"] = flow_map_obj.delta_scale
         action_dit_config["time_delta_scale"] = flow_map_obj.delta_scale
 
-    return FlexPi.from_wan22_pretrained(
+    model = FlexPi.from_wan22_pretrained(
         enable_pointmap=bool(enable_pointmap),
         joint_video=bool(joint_video),
         joint_dino=bool(joint_dino),
@@ -283,6 +283,21 @@ def create_flexpi(
         ),
         dino_pool_factor=int(dino_pool_factor),
     )
+    apply_scheduler_loss_weights(model, dict(video=video_scheduler, action=action_scheduler,
+                                             dino=dino_scheduler, pointmap=pointmap_scheduler))
+    return model
+
+
+def apply_scheduler_loss_weights(model, schedulers: dict) -> None:
+    """``model.<stream>_scheduler.loss_weight`` (config, optional; default bell_shifted = FlexPi's weighting) onto the
+    model's training scheduler of that stream (WanContinuousFlowMatchScheduler.set_loss_weight)."""
+    for name, cfg in schedulers.items():
+        mode = (cfg or {}).get("loss_weight")
+        scheduler = getattr(model, f"train_{name}_scheduler", None)
+        if mode is None or scheduler is None:
+            continue
+        scheduler.set_loss_weight(str(mode))
+        logger.info("Loss weight over noise level, %s stream: %s", name, mode)
 
 
 def build_datasets(data_cfg: DictConfig):
