@@ -1,0 +1,33 @@
+# LSD on the bimodal v2 mix, third attempt (user, 2026-12-11): the December recipe
+# (flowmap_robotwin_preview_lsd_bimodal_v2_streams: init = the bimodal FM baseline's step 6000, F1 per-stream FM
+# shifts on a shared clock, F2 FlexPi's FM loss on the diagonal, flex-joint on, 75/25 split, 90 % grid pairs (1, 2),
+# Δ scale 10, lr 5e-5 with 5 % warmup, 2 epochs = 8,046 updates, microbatch 3 x 16, TVM) with three changes:
+#   1. ONE learned weight over both branches and all streams, as Boffi et al. 2025 (eq. 19): the FM diagonal moves
+#      inside it (diagonal_in_weight), the off-diagonal's per-stream weights become one shared weight.
+#   2. That weight starts at exactly 0 (a scalar log-variance; the positional TimeLossWeight is nearly constant in
+#      (s, t) and starts at a random O(1) value, notes/flexpi-flowmap-streams.md §11 2026-12-11), and the model
+#      construction is seeded (seed_model_init), so a relaunch draws the same Δ path.
+#   3. The FM diagonal's loss weight keeps its ends (loss_weight bell on all four streams, as the T8 FM run): the
+#      diagonal is trained near sigma = 1 and 0, where LSD's maps start and its targets end
+#      (notes/fm-one-step-nfe1.md §2).
+# lr stays 5e-5 (user); if this run crashes or diverges, the fallback is the _lr3e5 config.
+defaults:
+  - flowmap_robotwin_preview_lsd_bimodal_v2_streams
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-bimodalv2-shared0-bellends-lr5e5-s42
+  group: robotwin-preview-lsd
+seed_model_init: true
+model:
+  video_scheduler:
+    loss_weight: bell
+  action_scheduler:
+    loss_weight: bell
+  dino_scheduler:
+    loss_weight: bell
+  pointmap_scheduler:
+    loss_weight: bell
+  flow_map:
+    stream_weighting: shared
+    stream_weight_input: none
+    diagonal_in_weight: true

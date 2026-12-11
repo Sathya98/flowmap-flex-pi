@@ -40,6 +40,7 @@ share_pca_basis: true
 gradient_accumulation_steps: 1
 mixed_precision: "bf16"
 seed: 42
+seed_model_init: false   # true: seed the model construction (flow-map Δ path, learned weights) with `seed`
 # null (or 0.0) = no clipping, which is what every DeepSpeed launch has always
 # done: the value never reached DeepSpeed. The DDP / single-GPU accelerate configs
 # did clip at the old default 1.0. Set a positive float to clip on every backend.

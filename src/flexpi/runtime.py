@@ -509,6 +509,11 @@ def run_training(cfg: DictConfig):
     model_device = _resolve_train_device()
     mixed_precision = _normalize_mixed_precision(cfg.mixed_precision)
     model_dtype = _mixed_precision_to_model_dtype(mixed_precision)
+    if cfg.get("seed_model_init", False):
+        # Parameters the checkpoint does not set (the flow map's Δ path, learned loss weights, new heads) come from
+        # the global RNG at construction; unseeded, every launch draws them anew. Opt-in: earlier runs did not.
+        torch.manual_seed(int(cfg.seed))
+        logger.info("Model construction seeded with seed=%d", int(cfg.seed))
     model = instantiate(cfg.model, model_dtype=model_dtype, device=model_device)
     train_ds, val_ds = build_datasets(cfg.data)
     train_ds, val_ds = wrap_latent_cache(cfg, train_ds, val_ds)

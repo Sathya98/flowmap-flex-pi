@@ -1,0 +1,9 @@
+# The fallback of flowmap_robotwin_preview_lsd_bimodal_v2_shared0_bellends (user, 2026-12-11: "lets try 5e-5 again
+# and if this crashes or diverges too, we drop to 3e-5"): identical but for the peak learning rate (the learned
+# weight's group follows: weight_lr_mult 100 -> 3e-3).
+defaults:
+  - flowmap_robotwin_preview_lsd_bimodal_v2_shared0_bellends
+  - _self_
+wandb:
+  name: robotwin-preview-lsd-bimodalv2-shared0-bellends-lr3e5-s42
+learning_rate: 3.0e-5

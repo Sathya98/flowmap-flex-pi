@@ -53,7 +53,15 @@ class FlowMapConfig(FlowMapObjectiveConfig):
     # unless diagonal_law is fm). stream_weight_input: time = a TimeLossWeight of the stream's own (sigma_s,
     # sigma_t); none = a scalar.
     stream_weighting: str = "shared"
+    # time: TimeLossWeight (EDM2/Boffi et al.: positional features of (s, t) and a unit-norm random linear map, so it
+    # starts at a random O(1) log-variance); none: ScalarLossWeight (one learned log-variance, starting at exactly 0).
+    # Applies to the shared weight and to each per-stream weight.
     stream_weight_input: str = "time"
+    # diagonal_law fm only: put the FM diagonal inside the SHARED learned weight, exp(-w) L_diag + w, as Boffi et al.
+    # weight both branches with one w (eq. 19), so the learned weight normalizes the diagonal and the off-diagonal
+    # together instead of the off-diagonal against a diagonal held at its raw scale. False: the diagonal is outside
+    # (the December runs).
+    diagonal_in_weight: bool = False
     # per_stream only: a constant c on the weighted terms, c * (exp(-w_i) L_i + w_i). The weights still settle at
     # exp(-w_i) = 1 / L_i, so each stream's weighted term settles at c instead of 1. With diagonal_law fm the
     # diagonal is outside the learned weights at its raw scale, and c sets the off-diagonal branch against it
@@ -123,6 +131,9 @@ class FlowMapConfig(FlowMapObjectiveConfig):
             raise ValueError("stream_weight_scale must be positive")
         if self.stream_weight_scale != 1 and self.stream_weighting != "per_stream":
             raise ValueError("stream_weight_scale needs stream_weighting per_stream")
+        if self.diagonal_in_weight and not (self.diagonal_law == "fm" and self.uses_time_weighting
+                                            and self.stream_weighting == "shared"):
+            raise ValueError("diagonal_in_weight needs diagonal_law fm and the shared learned weight")
         if self.terminal_sigma is not None:
             taus = {str(k): float(v) for k, v in dict(self.terminal_sigma).items()}
             if not set(taus) <= set(self.streams):

@@ -105,8 +105,9 @@ def install_adaptation(model):
         model.flow_map_loss_weight = StreamLossWeights(
             cfg.streams, time_input=cfg.stream_weight_input == 'time').to(model.device)
     elif cfg.uses_time_weighting:
-        from .flowmap_self import TimeLossWeight
-        model.flow_map_loss_weight = TimeLossWeight().to(model.device)
+        from .flowmap_self import ScalarLossWeight, TimeLossWeight
+        model.flow_map_loss_weight = (TimeLossWeight() if cfg.stream_weight_input == 'time'
+                                      else ScalarLossWeight()).to(model.device)
     model._flowmap_adaptation_installed = True
 
 

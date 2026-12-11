@@ -195,6 +195,13 @@ def _fm_diagonal_loss(model, inputs, clean, active, action_valid, noise=None):
         metrics['time_max_jump'] = cfg.strip_width_at(getattr(model, '_flowmap_update', 0))
     metrics['loss_unweighted'] = _metric(total)
     metrics['self_diagonal_fraction'] = 1.
+    if cfg.diagonal_in_weight:
+        # One learned weight over both branches (Boffi et al. 2025, eq. 19). The streams' sigma are independent
+        # here; the weight reads the action stream's (sigma, sigma) (a scalar weight reads nothing).
+        u = (timesteps['action'] / float(model.train_action_scheduler.num_train_timesteps)).float()
+        logvar = model.flow_map_loss_weight(u, u)
+        metrics['time_logvar'] = _metric(logvar)
+        return logvar.neg().exp() * total + logvar, metrics
     if cfg.uses_time_weighting:
         if cfg.stream_weighting == 'per_stream':
             for name in active:

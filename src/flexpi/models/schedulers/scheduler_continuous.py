@@ -75,6 +75,7 @@ class WanContinuousFlowMatchScheduler:
         if mode not in self.LOSS_WEIGHTS:
             raise ValueError(f"`loss_weight` must be one of {self.LOSS_WEIGHTS}, got {mode!r}")
         self.loss_weight = mode
+        self._bell_mean = self._precompute_bell_mean()   # for the current shift (tests change it after construction)
 
     def sample_training_t(self, batch_size: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
         if batch_size <= 0:
