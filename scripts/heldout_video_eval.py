@@ -225,6 +225,12 @@ def run(args):
         tag = f"{task}__{config}__ep{index:03d}"
         if (out / "done" / tag).exists():
             continue
+        # the collector writes instructions/ only once a unit is complete: an episode of an unfinished unit has its
+        # hdf5 but no instruction to prompt with, so it is skipped (filtered here, after the shard split, so the
+        # shard assignment of every other episode is unchanged)
+        if not (Path(path).parent.parent / "instructions" / f"episode{index}.json").exists():
+            log(f"{args.name}: skip {tag}: no instruction file (collection unit incomplete)")
+            continue
         t0 = time.time()
         meta = episode_meta(path, index)
         ep = Episode(path)

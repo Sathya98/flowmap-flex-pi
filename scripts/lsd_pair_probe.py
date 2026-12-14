@@ -64,9 +64,13 @@ def probe(model, samples, pairs=PAIRS, diag_sigmas=DIAG_SIGMAS, seed=0, log=prin
     rows, t0 = [], time.perf_counter()
     try:
         for wi, sample in enumerate(samples):
-            inputs = model.build_inputs(sample)
-            b = inputs['action'].shape[0]
-            dev = inputs['action'].device
+            # build_inputs runs the learned proprio encoder, so its outputs carry a graph: one backward per build.
+            # Rebuilt below before every loss (2026-12-14: reusing one build failed at the second backward).
+            with torch.no_grad():
+                probe_inputs = model.build_inputs(sample)
+            b = probe_inputs['action'].shape[0]
+            dev = probe_inputs['action'].device
+            del probe_inputs
             for s_val, t_val in pairs:
                 s = torch.full((b,), float(s_val), device=dev)
                 t = torch.full((b,), float(t_val), device=dev)
@@ -75,6 +79,7 @@ def probe(model, samples, pairs=PAIRS, diag_sigmas=DIAG_SIGMAS, seed=0, log=prin
                         setattr(model, 'loss_lambda_' + m, lambdas[m] if m == n else 0.)
                     torch.manual_seed(seed + wi)
                     torch.cuda.manual_seed_all(seed + wi)
+                    inputs = model.build_inputs(sample)
                     loss, metrics = training_loss(model, sample, prepared_inputs=inputs, _self_term='offdiagonal',
                                                   times=(s, t))
                     loss = loss.float().mean()
@@ -91,6 +96,7 @@ def probe(model, samples, pairs=PAIRS, diag_sigmas=DIAG_SIGMAS, seed=0, log=prin
                         setattr(model, 'loss_lambda_' + m, lambdas[m] if m == n else 0.)
                     torch.manual_seed(seed + wi)
                     torch.cuda.manual_seed_all(seed + wi)
+                    inputs = model.build_inputs(sample)
                     scheds = {m: getattr(model, f'train_{m}_scheduler') for m in STREAMS}
                     saved_sample = {m: sc.sample_training_t for m, sc in scheds.items()}
                     try:
